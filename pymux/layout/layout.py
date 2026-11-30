@@ -574,9 +574,7 @@ class LayoutManager:
         in_box = (has_focus(self.client_state.command_buffer) & palette) | (
             has_focus(self.client_state.prompt_buffer) & asks_for_key
         )
-        which_key_shows = Condition(lambda: self.client_state.session.options.which_key) & Condition(
-            lambda: self.client_state.has_prefix
-        )
+        which_key_shows = Condition(self.which_key.shows)
 
         return FloatContainer(
             content=HSplit(

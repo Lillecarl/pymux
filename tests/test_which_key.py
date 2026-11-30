@@ -16,7 +16,8 @@ from prompt_toolkit.application.current import set_app
 from prompt_toolkit.data_structures import Point, Size
 from prompt_toolkit.layout.containers import Float
 from prompt_toolkit.layout.layout import walk
-from prompt_toolkit.layout.screen import Screen
+from prompt_toolkit.layout.mouse_handlers import MouseHandlers
+from prompt_toolkit.layout.screen import Screen, WritePosition
 from session import create_session
 
 from pymux.options.options import ALL_OPTIONS
@@ -162,6 +163,37 @@ async def test_listing_is_prefix_bindings():
         # The defaults are in the table too, which is the point: the
         # popup teaches the keys nobody has memorised yet.
         assert ("c", "new-window") in rows
+
+
+async def test_box_has_a_rounded_edge():
+    """
+    The box draws an edge, as the notification boxes do, so it stands
+    apart from the pane under it. The edge holds the title and every
+    row of the list. Lillecarl/pyterm#1089.
+    """
+    async with create_session() as (pymux, state):
+        ALL_OPTIONS["which-key"].set_value(pymux, "on")
+        state.has_prefix = True
+        box = state.layout_manager.which_key.box()
+
+        with set_app(state.app):
+            width = box.preferred_width(80).preferred
+            height = box.preferred_height(width, 24).preferred
+            screen = Screen()
+            box.write_to_screen(screen, MouseHandlers(), WritePosition(0, 0, width, height), "", True, None)
+
+        def row(y: int) -> str:
+            return "".join(screen.data_buffer[y][x].char for x in range(width))
+
+        last = height - 1
+        assert row(0) == "╭" + "─" * (width - 2) + "╮"
+        assert row(last) == "╰" + "─" * (width - 2) + "╯"
+        for y in range(1, last):
+            assert row(y)[0] == row(y)[-1] == "│", row(y)
+        assert "Prefix" in row(1)
+        key, meaning = pymux.key_bindings_manager.prefix_keys()[0]
+        assert row(2).startswith("│" + key) and meaning in row(2), row(2)
+        assert "class:which-key.border" in screen.data_buffer[0][0].style
 
 
 async def test_box_takes_no_focus():

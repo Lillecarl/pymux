@@ -274,6 +274,7 @@ RULES = {
     "commandpalette.titlebar": "bg:#5f5f87 #ffffff",
     "commandpalette.title": "bold bg:#5f5f87 #ffffff",
     "which-key.key": "bold #ffffff",
+    "which-key.border": "#5f5f87",
     "notification-popup": "bg:#1c1c1c #d0d0d0",
     "notification-popup.border": "#5f5f87",
     "notification-popup.title": "bold #ffffff",

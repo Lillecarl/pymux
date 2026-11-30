@@ -220,6 +220,9 @@ def derive(r: dict[str, str]) -> dict[str, str]:
         # the meanings behind it, on the same surface the box has.
         # Lillecarl/pyterm#31.
         "which-key.key": "bold %s" % (r["text-bright"],),
+        # Its edge, as the notification boxes draw theirs.
+        # Lillecarl/pyterm#1089.
+        "which-key.border": "%s" % (r["accent"],),
         # A notification as a box: the frame in the accent, the title
         # bright, on the surface the other boxes have. Lillecarl/pyterm#828.
         "notification-popup": "bg:%s %s" % (r["surface"], r["text"]),

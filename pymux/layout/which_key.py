@@ -5,12 +5,14 @@ prefix waits for its second key. Lillecarl/pyterm#31.
 
 from __future__ import annotations
 
+import functools
 from typing import TYPE_CHECKING
 
 from prompt_toolkit.formatted_text import StyleAndTextTuples
 from prompt_toolkit.layout.containers import (
     Container,
     HSplit,
+    VSplit,
     Window,
     WindowAlign,
 )
@@ -21,6 +23,29 @@ if TYPE_CHECKING:
     from .layout import LayoutManager
 
 __all__ = ["WhichKey"]
+
+
+def bordered(body: Container) -> Container:
+    """
+    `body` inside the rounded edge the notification boxes draw.
+
+    Windows, not text as in `popups.py`: the list is cut at the
+    client's height, and a cut would take a drawn bottom edge with it.
+    Lillecarl/pyterm#1089.
+    """
+    edge = functools.partial(Window, style="class:which-key.border")
+
+    def row(left: str, right: str) -> VSplit:
+        return VSplit([edge(width=1, char=left), edge(char="─"), edge(width=1, char=right)], height=1)
+
+    return HSplit(
+        [
+            row("╭", "╮"),
+            VSplit([edge(width=1, char="│"), body, edge(width=1, char="│")]),
+            row("╰", "╯"),
+        ],
+        style="class:commandpalette",
+    )
 
 
 class WhichKey:
@@ -35,18 +60,30 @@ class WhichKey:
         # frame is one the layout never focused. Nothing here takes
         # focus, but the same rule keeps the box one object.
         self._box: Container | None = None
+        # What the layout holds while the box is hidden. Every key
+        # walks the whole layout (`Layout.find_all_controls`), hidden
+        # floats too, and the edge's eight windows cost 816
+        # instructions a key in `checks.pymux-keystroke`.
+        self._hidden = Window(height=0)
+
+    def shows(self) -> bool:
+        "Whether the box draws: `which-key` is on and the prefix waits."
+        return self.manager.client_state.session.options.which_key and self.manager.client_state.has_prefix
 
     def box(self) -> Container:
         """
-        The keys the prefix leads to, in a box.
+        The keys the prefix leads to, in a box, or an empty window while
+        the box does not show.
 
         Built once, for the reason `CommandLine.window` gives.
         Lillecarl/pyterm#31.
         """
+        if not self.shows():
+            return self._hidden
         if self._box is not None:
             return self._box
 
-        self._box = HSplit(
+        inside = HSplit(
             [
                 Window(
                     height=1,
@@ -56,11 +93,13 @@ class WhichKey:
                 ),
                 Window(
                     content=FormattedTextControl(self.tokens),
-                    height=lambda: D(min=1, max=self.manager.palette_rows() - 1),
+                    # The title and the border's two rows take the rest.
+                    height=lambda: D(min=1, max=max(1, self.manager.palette_rows() - 3)),
                     style="class:commandpalette",
                 ),
             ],
         )
+        self._box = bordered(inside)
         return self._box
 
     def tokens(self) -> StyleAndTextTuples:
