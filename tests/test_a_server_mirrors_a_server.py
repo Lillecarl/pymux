@@ -1552,6 +1552,29 @@ async def test_a_refused_key_stops_the_redial(two_servers):
     assert here.notice[-1] == "`connect %s` tries again." % (owner.socket_name,)
 
 
+async def test_a_peer_waits_out_an_owner_that_restarts(two_servers):
+    "The owner's socket refuses the channel until its next server takes it: the peer tries again and links. Lillecarl/pyterm#1092."
+    import asyncssh
+
+    owner, peer, client = two_servers
+    await shown_here(owner, peer, client)
+    (link,) = links_of(owner)
+    (dialled,) = peer.peers.by_address.values()
+    real = dialled.relink.dial
+    tries: list[float] = []
+
+    async def restarting(timeout):
+        tries.append(timeout)
+        if len(tries) < 3:
+            raise asyncssh.ChannelOpenError(2, "open failed")
+        return await real(timeout)
+
+    dialled.relink.dial = restarting
+    link.detach_and_close()
+    await until(lambda: any(one is not link for one in links_of(owner)), "the peer links again", seen=lambda: tries)
+    assert dialled.running and len(tries) == 3
+
+
 async def test_a_new_link_hears_which_pane_has_the_focus(two_servers):
     "What the peer told the owner, a new link hears again: here, that a terminal with the focus shows the pane. Lillecarl/pyterm#885."
     owner, peer, client = two_servers

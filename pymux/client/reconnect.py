@@ -38,6 +38,7 @@ __all__ = [
     "link_may_come_back",
     "link_notice",
     "notice",
+    "peer_link_may_come_back",
     "watch_internet",
     "why",
 ]
@@ -138,6 +139,20 @@ def link_may_come_back(error: BaseException) -> bool:
         return False
 
     return isinstance(error, (OSError, TimeoutError))
+
+
+def peer_link_may_come_back(error: BaseException) -> bool:
+    """
+    `link_may_come_back`, for a server's link to a server it mirrors.
+
+    **A refused channel comes back here.** It is a server that restarts:
+    its socket is gone until the next one takes it, and no person is
+    there to type `connect` again. The key was already accepted, so
+    asking again locks nobody out. Lillecarl/pyterm#1092.
+    """
+    import asyncssh
+
+    return isinstance(error, asyncssh.ChannelOpenError) or link_may_come_back(error)
 
 
 def why(error: BaseException) -> str:

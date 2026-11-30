@@ -205,7 +205,8 @@ class Relink[L]:
     `dial` opens one, bounded by the timeout it is passed. `abort` ends
     one at once, for the sleep watch. `watch_sleep` is False for a link
     a sleep cannot break: a unix socket on this machine, whose two ends
-    slept together. Lillecarl/pyterm#882.
+    slept together. Lillecarl/pyterm#882. `may_come_back` says which
+    failures are worth another try (`link_may_come_back`).
     """
 
     def __init__(
@@ -214,11 +215,13 @@ class Relink[L]:
         dial: Callable[[float], Awaitable[L]],
         abort: Callable[[L], object],
         watch_sleep: bool = True,
+        may_come_back: Callable[[BaseException], bool] = link_may_come_back,
     ) -> None:
         self.waiting = waiting
         self.dial = dial
         self.abort = abort
         self.watch_sleep = watch_sleep
+        self.may_come_back = may_come_back
         self.backoff = Backoff()
         #: Why this side ended its own link, when it did. Only the
         #: sleep watch sets it. Lillecarl/pyterm#447.
@@ -300,7 +303,7 @@ class Relink[L]:
                 # comes back -- except in the window the server named:
                 # the next image takes the socket over within it, and
                 # its queue may be full until then. Lillecarl/pyterm#752.
-                while link_may_come_back(lost) or restarting():
+                while self.may_come_back(lost) or restarting():
                     if restart is not None and restarting():
                         outcome = await self._one_try(RESTART_RETRY, restart, internet)
                     else:

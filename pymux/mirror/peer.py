@@ -42,7 +42,7 @@ from pyte.sequences.kitty_dnd import DndPacket, Malformed
 
 from ..client.defaults import is_ssh_url
 from ..client.forwards import Forwards
-from ..client.reconnect import link_ended_notice, link_notice, why
+from ..client.reconnect import link_ended_notice, link_notice, peer_link_may_come_back, why
 from ..client.relink import Relink, Restarting, Wait
 from ..client.ssh_requests import added, forward_in, forwards_packet, removed
 from ..commands import CommandException
@@ -476,6 +476,7 @@ class Peer:
             dial=lambda timeout: dial(self.address, timeout, **self.connect_with),
             abort=abort,
             watch_sleep=is_ssh_url(address),
+            may_come_back=peer_link_may_come_back,
         )
 
     def dial_now(self) -> None:

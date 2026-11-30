@@ -37,6 +37,7 @@ from pymux.client.reconnect import (
     internet_reachable,
     link_may_come_back,
     notice,
+    peer_link_may_come_back,
     watch_internet,
     why,
 )
@@ -148,6 +149,16 @@ def test_a_socket_that_is_not_there_never_comes_back():
     import asyncssh
 
     assert not link_may_come_back(asyncssh.ChannelOpenError(2, "Connection refused"))
+
+
+def test_a_peer_waits_for_a_server_that_restarts():
+    "A refused channel is a server between two processes; a refused key still ends it. Lillecarl/pyterm#1092."
+    import asyncssh
+
+    assert peer_link_may_come_back(asyncssh.ChannelOpenError(2, "open failed"))
+    assert peer_link_may_come_back(ConnectionRefusedError(111, "Connection refused"))
+    assert not peer_link_may_come_back(asyncssh.PermissionDenied("Permission denied"))
+    assert not peer_link_may_come_back(asyncssh.HostKeyNotVerifiable("Unknown host key"))
 
 
 # ----------------------------------------------------------------------
