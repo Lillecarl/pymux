@@ -18,6 +18,7 @@ from __future__ import annotations
 import gc
 import itertools
 import math
+import threading
 import time
 from typing import NamedTuple
 
@@ -198,9 +199,33 @@ class Delay(NamedTuple):
     wall: float
     collected: float
     cpu: float
+    #: The event loop's own thread. Far under `cpu` is another thread
+    #: of this process burning the CPU, such as one an earlier test of
+    #: the same xdist worker left running. Lillecarl/pyterm#1067.
+    loop_cpu: float
 
     def __repr__(self) -> str:
-        return "%.3f fair, %.3f wall, %.3f collecting, %.3f cpu" % self
+        return "%.3f fair, %.3f wall, %.3f collecting, %.3f cpu, %.3f loop cpu" % self
+
+
+class Reading(NamedTuple):
+    "The clocks a `Delay` is the difference of, read at one moment."
+
+    fair: float
+    wall: float
+    cpu: float
+    loop_cpu: float
+
+
+def read_clocks(fair: Stopwatch) -> Reading:
+    return Reading(fair.elapsed(), time.monotonic(), time.process_time(), time.thread_time())
+
+
+class Frame(NamedTuple):
+    "A frame the client sent, when it came, and what it drew."
+
+    at: Reading
+    data: str
 
 
 #: F5 and F6, and the word each shows.
@@ -221,14 +246,12 @@ async def test_a_key_draws_within_a_round_trip_while_a_pane_animates(request):
     # process, so on a loaded machine a key waits for a CPU as well as
     # for its frame, and only the second is pymux's. Lillecarl/pyterm#981.
     fair = Stopwatch()
-    # Each frame: its fair time, its wall time, this process's CPU time,
-    # and what it drew.
-    arrived: list[tuple[float, float, float, str]] = []
+    arrived: list[Frame] = []
 
     def read(packet) -> None:
         packets.append(packet)
         if packet.get("cmd") == "out" and packet.get("data"):
-            arrived.append((fair.elapsed(), time.monotonic(), time.process_time(), packet["data"]))
+            arrived.append(Frame(read_clocks(fair), packet["data"]))
 
     # The collector's pauses, as (began, ended): one in a key's window
     # is time this process ran, so the fair stopwatch keeps it in.
@@ -267,7 +290,7 @@ async def test_a_key_draws_within_a_round_trip_while_a_pane_animates(request):
             "Reads each frame, and answers its report a round trip after."
             answered = 0
             while True:
-                sent = sum(data.count(STATUS_REPORT) for *_, data in arrived)
+                sent = sum(frame.data.count(STATUS_REPORT) for frame in arrived)
                 for _ in range(sent - answered):
                     await anyio.sleep(ROUND_TRIP)
                     session.typed(state, ANSWER)
@@ -293,21 +316,29 @@ async def test_a_key_draws_within_a_round_trip_while_a_pane_animates(request):
             for key in range(12):
                 await anyio.sleep(0.037 * (key % 5) + 0.1)
                 before = len(arrived)
-                pressed, pressed_wall, pressed_cpu = fair.elapsed(), time.monotonic(), time.process_time()
+                pressed = read_clocks(fair)
                 key_sequence, word = KEYS[key % 2]
                 session.typed(state, key_sequence)
                 await once(
-                    lambda: any(word in data for *_, data in arrived[before:]),
+                    lambda: any(word in frame.data for frame in arrived[before:]),
                     5.0,
                     lambda: (
                         "key %d's frame never came: %r, %r"
-                        % (len(delays), [data for *_, data in arrived[before:]][-3:], state.message)
+                        % (len(delays), [frame.data for frame in arrived[before:]][-3:], state.message)
                     ),
                 )
-                at, at_wall, at_cpu = next((at, wall, cpu) for at, wall, cpu, data in arrived[before:] if word in data)
-                paused = sum(max(0.0, min(ended, at_wall) - max(began, pressed_wall)) for began, ended in collected)
-                delays.append(Delay(at - pressed, at_wall - pressed_wall, paused, at_cpu - pressed_cpu))
-                windows.append((pressed_wall, at_wall))
+                at = next(frame.at for frame in arrived[before:] if word in frame.data)
+                paused = sum(max(0.0, min(ended, at.wall) - max(began, pressed.wall)) for began, ended in collected)
+                delays.append(
+                    Delay(
+                        at.fair - pressed.fair,
+                        at.wall - pressed.wall,
+                        paused,
+                        at.cpu - pressed.cpu,
+                        at.loop_cpu - pressed.loop_cpu,
+                    )
+                )
+                windows.append((pressed.wall, at.wall))
             tasks.cancel_scope.cancel()
 
         def worst_window() -> str:
@@ -316,15 +347,20 @@ async def test_a_key_draws_within_a_round_trip_while_a_pane_animates(request):
             pressed_wall, at_wall = windows[worst]
             word = KEYS[worst % 2][1]
             events = [
-                (wall, "frame%s%s" % (" report" if STATUS_REPORT in data else "", " key" if word in data else ""))
-                for _, wall, _cpu, data in arrived
-                if pressed_wall - 2 * ROUND_TRIP <= wall <= at_wall
+                (
+                    frame.at.wall,
+                    "frame%s%s"
+                    % (" report" if STATUS_REPORT in frame.data else "", " key" if word in frame.data else ""),
+                )
+                for frame in arrived
+                if pressed_wall - 2 * ROUND_TRIP <= frame.at.wall <= at_wall
             ]
             events += [(wall, "answer") for wall in answers if pressed_wall - 2 * ROUND_TRIP <= wall <= at_wall]
-            return "key %d, %r: %s" % (
+            return "key %d, %r: %s; threads %s" % (
                 worst,
                 delays[worst],
                 ", ".join("%+.3f %s" % (wall - pressed_wall, what) for wall, what in sorted(events)),
+                sorted(thread.name for thread in threading.enumerate()),
             )
 
         # A ceiling counts over the wall's seconds, which load only makes
