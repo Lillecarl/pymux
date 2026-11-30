@@ -168,6 +168,8 @@ class Client:
     #: A tuple, because a class attribute every stub shares must not be
     #: something a test can append to.
     forwards: tuple = ()
+    #: A terminal, not a `pymux web` page. Lillecarl/pyterm#1093.
+    web_page = False
 
     def __init__(
         self,

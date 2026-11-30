@@ -47,6 +47,10 @@ class Z_INDEX:
     #: Over the pane and over the clock and the numbers: a label is
     #: what the person is reading while the mode is up.
     URL_LABEL = 101
+    #: The box that asks for a password for polkit, over everything
+    #: that draws: it holds the keyboard, so nothing may hide it.
+    #: Lillecarl/pyterm#1093.
+    AUTH_BOX = 102
     #: Last, so its mouse handler is the one every cell keeps while a
     #: line is dragged. It draws nothing. Lillecarl/pyterm#774.
     DRAG_CAPTURE = 1000

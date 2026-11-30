@@ -37,6 +37,9 @@ COMMAND = "COMMAND"
 #: Name of the input for a "command-prompt" command.
 PROMPT = "PROMPT"
 
+#: Name of the line a polkit box takes its answer in. Lillecarl/pyterm#1093.
+AUTH = "AUTH"
+
 #: Name of the buffer that narrows the window chooser's list.
 CHOOSE = "CHOOSE"
 
@@ -325,6 +328,7 @@ class Woke(StrEnum):
     PANE_CHANGED_COLUMN = "a pane joined another column of the strip, or left one"
     FORWARDS_CHANGED = "a client reported the ports it forwards"
     PORT_OFFERED = "a pane began to listen on a port, and a client was asked to forward it"
+    POLKIT_CHANGED = "a polkit request arrived, asked something else, or ended"
     #: A pane's clipboard write or notification is held until the next
     #: frame, so that it lands with the screen that shows what it is
     #: about. A pane in a window nobody looks at draws no frame of its
@@ -435,6 +439,37 @@ class ForwardMode(StrEnum):
     ON = "on"
     ASK = "ask"
     OFF = "off"
+
+
+class PolkitAudience(StrEnum):
+    """
+    Which clients show a polkit request. A narrow choice that finds no
+    client falls back to every client that may answer, so a request is
+    never hidden from the only person attached. Lillecarl/pyterm#1093.
+    """
+
+    #: The clients that show the window of the pane the request came from.
+    PANE = "pane"
+    #: The clients on the session that holds that pane.
+    SESSION = "session"
+    #: Every client that may answer.
+    ALL = "all"
+
+
+class PolkitUnattended(StrEnum):
+    """
+    What the polkit agent does while no client that may answer is
+    attached. Lillecarl/pyterm#1093.
+    """
+
+    #: Stop being the agent until such a client attaches. polkit then
+    #: asks as it would without pymux: systemctl, run0 and pkexec in a
+    #: pane prompt in the pane, and a program with no terminal fails.
+    #: A request that arrives as the last such client leaves is refused.
+    STEP_ASIDE = "step-aside"
+    #: Stay the agent: a request waits for the next client that attaches,
+    #: and the program that asked waits with it.
+    WAIT = "wait"
 
 
 class RenderMode(StrEnum):

@@ -28,6 +28,17 @@ client reads where the person sits.
 | `file-transfer-bypass` | client, own file only | empty | The password `kitten transfer --permissions-bypass` skips the question with, as kitty's `file_transfer_confirmation_bypass`. Every pane gets the server's key as `KITTY_PUBLIC_KEY`, and the server passes the client only a hash of the password. A wrong password refuses the transfer without a question, and none lets no bypass pass. A transfer that goes to a real kitty goes without the bypass, and kitty asks. Read the same way as `upload-paths`. Lillecarl/pyterm#919. |
 | `drop-keep-days` | server | `7` | Files dropped from another machine onto a pane are copied to the server's cache, under `pymux/drops`, and their copies' paths pasted. Copies older than this go at the server's start and at each new drop, so a path pasted a week ago no longer works. Zero keeps every one. Lillecarl/pyterm#906. |
 
+## Passwords for privileged actions
+
+pymux is the polkit agent of the logind session it runs in. A program in a pane, a job or a window pane that needs a password for a privileged action (`systemctl restart`, `pkexec`, `run0`, a disk tool) asks for it in a red box, over everything else. The password goes to polkit's helper, which checks it; pymux keeps no copy, no history and nothing in a snapshot. Keys in the first half second after the box appears are dropped, because they were typed for the pane. Enter answers, Escape refuses, and Tab picks another user when polkit accepts several. Linux only, with the `wayland` extra. Lillecarl/pyterm#1093.
+
+| option | scope | default | why |
+| --- | --- | --- | --- |
+| `polkit-agent` | server | on | A program with no terminal of its own (a job, a GUI program, a command an agent runs) can ask at all; without an agent it fails. A server started from a login runs in no session of its own, so polkit counts it, and every pane, in the user's display session, which logind elects among the user's logins; pymux registers there, and again when logind elects another. polkitd refuses a session whose desktop already has an agent. On, it also takes over the prompt `systemctl`, `run0` and `pkexec` write into a pane, because each of those starts its own only when no agent is there. |
+| `polkit-audience` | server | `pane` | The box shows on the clients that look at the window of the pane that asked. `session` widens that to the clients on its session, `all` to every client. A request from no pane, or one nobody looks at, shows everywhere. |
+| `polkit-unattended` | server | `step-aside` | While no client that may answer is attached, pymux is not the agent, so polkit asks as it would without pymux: `systemctl`, `run0` and `pkexec` prompt in their pane, and a program with no terminal fails instead of hanging. A person on `pymux web` alone counts as nobody here, unless `polkit-web` is on. `wait` stays the agent, and a request waits for the next client that attaches. |
+| `polkit-web` | server | off | A `pymux web` page never shows the box: a password typed there crosses a browser and the network. Read-only clients never show it either. |
+
 ## Sound
 
 | option | scope | default | why |

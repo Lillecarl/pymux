@@ -46,6 +46,8 @@ def attach_session(pymux: Pymux, args: argparse.Namespace) -> None:
     if args.r:
         client_state.read_only = True
         client_state.ignore_size = True
+        # A watcher answers no polkit request: it may have been the last who could.
+        pymux.polkit.clients_changed()
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):

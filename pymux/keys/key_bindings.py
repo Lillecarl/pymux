@@ -21,7 +21,7 @@ from prompt_toolkit.filters import (
     has_focus,
     vi_navigation_mode,
 )
-from prompt_toolkit.key_binding import KeyBindings, merge_key_bindings
+from prompt_toolkit.key_binding import DynamicKeyBindings, KeyBindings, merge_key_bindings
 from prompt_toolkit.key_binding.bindings.auto_suggest import (
     load_auto_suggest_bindings,
 )
@@ -115,6 +115,54 @@ class PromptHelix(HelixBindings):
             self.pymux.leave_command_mode(append_to_history=False)
             return True
         return False
+
+
+def _auth_box_bindings(pymux: Pymux) -> KeyBindings:
+    """
+    The keys of the polkit box, the only bindings on while it shows.
+    Typing, editing and Enter are prompt_toolkit's own, on the line the
+    box focuses. Lillecarl/pyterm#1093.
+    """
+    kb = KeyBindings()
+
+    def guarding() -> bool:
+        return pymux.get_client_state().layout_manager.auth_box.guarding()
+
+    # **The guard is asked in each handler**, not by one binding for
+    # any key: prompt_toolkit ranks a binding of the exact key above
+    # one for `Keys.Any`, so Escape and Enter would pass it.
+
+    @kb.add("enter", eager=True)
+    def _answer(event: E) -> None:
+        "Send the line, unless it came too soon to be meant for the box."
+        if not guarding():
+            event.current_buffer.validate_and_handle()
+
+    @kb.add("escape", eager=True)
+    @kb.add("c-c", eager=True)
+    @_noted(pymux, "refuse-polkit")
+    def _refuse(event: E) -> None:
+        "No: the request ends, for every client that shows it. An Escape meant for the pane refuses nothing."
+        if not guarding():
+            pymux.polkit.dismiss(pymux.get_client_state())
+
+    @kb.add("tab")
+    @_noted(pymux, "polkit-next-user")
+    def _next_user(event: E) -> None:
+        "Ask as the next user polkit accepts."
+        if not guarding():
+            pymux.polkit.next_user(pymux.get_client_state())
+
+    @kb.add(Keys.KeyRelease, eager=True)
+    @kb.add(Keys.UnnamedKey, eager=True)
+    def _released(event: E) -> None:
+        "A release or an unnamed key reaches no pane while the box holds the keyboard."
+
+    @kb.add(Keys.Any, filter=Condition(guarding), eager=True)
+    def _too_soon(event: E) -> None:
+        "A letter right after the box appeared was meant for what had the keyboard. It is dropped."
+
+    return kb
 
 
 class KeyTable:
@@ -213,7 +261,24 @@ class PymuxKeyBindings:
 
         self.helix = PromptHelix(pymux)
 
-        self.key_bindings = merge_key_bindings(
+        # **While a polkit box shows, every binding here is off but the
+        # box's own.** The box holds a password, and a key that reached
+        # a confirmation, a menu, the prefix or a binding of the
+        # person's would be a password key typed somewhere else. One
+        # switch over all of them, rather than one more term in each
+        # filter, so a binding added later is off too.
+        #
+        # Not `ConditionalKeyBindings`: that adds the condition to the
+        # filter of every binding, which runs once per binding a key
+        # could match. It cost 11% more instructions a key in
+        # `checks.pymux-keystroke`. The switch runs once per lookup,
+        # and nothing when no request waits. Lillecarl/pyterm#1093.
+        def auth_shows() -> bool:
+            return bool(pymux.polkit.requests.pending) and pymux.get_client_state().layout_manager.auth_box.shows()
+
+        auth_box_bindings = _auth_box_bindings(pymux)
+
+        everything_else = merge_key_bindings(
             [
                 # First, where prompt_toolkit's own copies of them rank.
                 # Lillecarl/pyterm#775.
@@ -236,6 +301,7 @@ class PymuxKeyBindings:
                 self.custom_key_bindings,
             ]
         )
+        self.key_bindings = DynamicKeyBindings(lambda: auth_box_bindings if auth_shows() else everything_else)
 
         self._prefix: tuple[str, ...] = ("c-b",)
         #: The prefix as the person wrote it, for the listings.

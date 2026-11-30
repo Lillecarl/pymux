@@ -216,6 +216,16 @@ def derive(r: dict[str, str]) -> dict[str, str]:
         # `bold` alone left the title on the background of the box and
         # cut a dark hole in the middle of the title bar.
         "commandpalette.title": "bold bg:%s %s" % (r["accent"], r["text-bright"]),
+        # The box that asks for a password for polkit. Its title bar is
+        # the danger colour, so no other box of pymux's reads like it.
+        # Lillecarl/pyterm#1093.
+        "polkit": "bg:%s %s" % (r["surface"], r["text"]),
+        "polkit.titlebar": "bg:%s %s" % (r["danger"], r["text-bright"]),
+        "polkit.title": "bold bg:%s %s" % (r["danger"], r["text-bright"]),
+        "polkit.label": "%s" % (r["text-muted"],),
+        "polkit.strong": "bold %s" % (r["text-bright"],),
+        "polkit.error": "bold %s" % (r["danger"],),
+        "polkit.answer": "bg:%s %s" % (r["surface-raised"], r["text-bright"]),
         # The keys a prefix leads to. The key column stands out from
         # the meanings behind it, on the same surface the box has.
         # Lillecarl/pyterm#31.

@@ -46,6 +46,7 @@ from ..format import format_pymux_string
 from ..keys.mouse_keys import MouseLocation
 from ..log import logger
 from ..wayland.window_pane import WindowWidget
+from .auth_box import AuthBox
 from .border_drag import DragCapture, holds_window_panes, press_on_line
 from .boxes import BOX_BOTTOM, BOX_SIDE, BOX_TOP, PALETTE_HEADER
 from .command_line import CommandLine
@@ -198,6 +199,7 @@ class LayoutManager:
         self.chooser = ChooserView(self)
         self.status = StatusLine(self)
         self.menu = Menu(self)
+        self.auth_box = AuthBox(self)
 
         self.layout = self._create_layout()
 
@@ -798,6 +800,18 @@ class LayoutManager:
                         self.room_this_client_has.rows,
                     ),
                     z_index=Z_INDEX.OVERLAY,
+                ),
+                # The polkit box: the same inset as the other boxes, and
+                # over all of them, the overlay too. Lillecarl/pyterm#1093.
+                Float(
+                    content=ConditionalContainer(
+                        content=DynamicContainer(self.auth_box.box),
+                        filter=Condition(self.auth_box.shows),
+                    ),
+                    left=BOX_SIDE,
+                    right=BOX_SIDE,
+                    top=BOX_TOP,
+                    z_index=Z_INDEX.AUTH_BOX,
                 ),
             ],
         )

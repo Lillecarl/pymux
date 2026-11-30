@@ -14,7 +14,17 @@ from pyte.modes import PrivateMode
 from pyte.sequences.csi import reset_mode, set_mode
 
 from .. import introspect, log
-from ..enums import AudioServerMode, Clipboard, ExtendedKeys, ExtendedKeysFormat, ForwardMode, RenderMode, WaylandPortal
+from ..enums import (
+    AudioServerMode,
+    Clipboard,
+    ExtendedKeys,
+    ExtendedKeysFormat,
+    ForwardMode,
+    PolkitAudience,
+    PolkitUnattended,
+    RenderMode,
+    WaylandPortal,
+)
 from ..log import logger
 from .option_fields import Options, option, options
 
@@ -50,6 +60,10 @@ def _wayland_changed(pymux: Pymux, owner: object) -> None:
 
 def _portal_changed(pymux: Pymux, owner: object) -> None:
     pymux.portal.option_changed()
+
+
+def _polkit_changed(pymux: Pymux, owner: object) -> None:
+    pymux.polkit.option_changed()
 
 
 def _audio_changed(pymux: Pymux, owner: object) -> None:
@@ -148,6 +162,34 @@ class ServerOptions(Options):
             "Offer to forward a port when a program in a pane starts listening on one, to a client that "
             "reached this server over SSH. Each port is offered once a pane; a yes runs `forward-port`. "
             "It reads every pane's sockets every two seconds while it is on. Lillecarl/pyterm#440."
+        ),
+    )
+    polkit_agent: bool = option(
+        True,
+        doc=(
+            "Be the polkit authentication agent of the logind session polkit puts this server in, so a "
+            "program in any pane, job or window pane that needs a password for a privileged action asks "
+            "for it in a box. That is the user's display session for a server in no session of its own. "
+            "polkitd refuses a session that has an agent already, such as a desktop's. While it serves, it also takes over the prompt "
+            "systemctl, run0 and pkexec write into a pane; `polkit-unattended` says when it steps aside. "
+            "Linux only, with the `wayland` extra. `pymux/polkit/agent.py` says the rest. Lillecarl/pyterm#1093."
+        ),
+        on_set=_polkit_changed,
+    )
+    polkit_audience: PolkitAudience = option(
+        PolkitAudience.PANE,
+        doc="Which clients show a polkit request. `PolkitAudience` says what each means.",
+    )
+    polkit_unattended: PolkitUnattended = option(
+        PolkitUnattended.STEP_ASIDE,
+        doc="What the polkit agent does while no client that may answer is attached. `PolkitUnattended` says.",
+        on_set=_polkit_changed,
+    )
+    polkit_web: bool = option(
+        False,
+        doc=(
+            "Whether a `pymux web` page shows polkit requests and may answer them. Off: a password "
+            "typed there crosses a browser and the network to reach this machine."
         ),
     )
     job_ttl: int = option(

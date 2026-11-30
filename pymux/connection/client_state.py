@@ -20,6 +20,7 @@ from prompt_toolkit.cursor_shapes import CursorShape, CursorShapeConfig
 from prompt_toolkit.document import Document
 from prompt_toolkit.enums import EditingMode
 from prompt_toolkit.filters import Condition
+from prompt_toolkit.history import DummyHistory
 from prompt_toolkit.key_binding.vi_state import InputMode
 from prompt_toolkit.layout.layout import Layout
 from prompt_toolkit.styles import (
@@ -35,7 +36,7 @@ from ..commands.completer import create_command_completer
 from ..core.pane import Pane
 from ..core.session import Session
 from ..core.window_tree import Window
-from ..enums import CHOOSE, COMMAND, PROMPT, Chooser, EditingKeys, Woke
+from ..enums import AUTH, CHOOSE, COMMAND, PROMPT, Chooser, EditingKeys, Woke
 from ..format import format_pymux_string
 from ..grammar import template_replace
 from ..graphics.graphics import PaneView
@@ -61,6 +62,7 @@ if TYPE_CHECKING:
 
     from prompt_toolkit.input import Input
     from prompt_toolkit.layout.containers import AnyContainer
+    from prompt_toolkit.layout.layout import FocusableElement
     from prompt_toolkit.layout.screen import Screen, WritePosition
     from prompt_toolkit.output import ColorDepth, Output
 
@@ -175,6 +177,9 @@ class ClientState:
         "prompt_text": Keep.SAVED,
         "prompt_command": Keep.SAVED,
         "prompt_buffer": Keep.SAVED,
+        # A password, half typed. Never written down; polkitd's request
+        # does not cross the exec either.
+        "auth_buffer": Keep.DROPPED,
         "command_buffer": Keep.SAVED,
         "display_popup": Keep.SAVED,
         "menu_entries": Keep.SAVED,
@@ -476,6 +481,17 @@ class ClientState:
             multiline=False,
             complete_while_typing=False,
             completer=create_command_completer(pymux),
+        )
+
+        #: The answer to a polkit request, while its box shows: a
+        #: password, mostly. **No history, no suggestion, no snapshot**:
+        #: a `DummyHistory`, because a buffer appends what it accepts to
+        #: its history whatever its handler does. Lillecarl/pyterm#1093.
+        self.auth_buffer = Buffer(
+            name=AUTH,
+            accept_handler=self._answer_auth,
+            history=DummyHistory(),
+            multiline=False,
         )
 
         self.prompt_buffer = Buffer(
@@ -925,6 +941,13 @@ class ClientState:
             self.pymux.handle_command(text)
         return False
 
+    def _answer_auth(self, buffer: Buffer) -> bool:
+        "Enter in the polkit box: the answer goes to the helper, and the line empties."
+        text = buffer.text
+        buffer.reset()
+        self.pymux.polkit.answer(self, text)
+        return False
+
     def _handle_prompt_command(self, buffer: Buffer) -> bool:
         "When a command-prompt command is accepted."
         text = buffer.text
@@ -990,7 +1013,11 @@ class ClientState:
 
             # Helix keys sit on top of the emacs ones, which is what
             # prompt_toolkit's insert mode is.
-            if self.confirm_text or self.prompt_command or self.command_mode:
+            # The polkit box types plainly: in vi's normal mode the
+            # first letters of a password would be commands.
+            if self.layout_manager.auth_box.shows():
+                app.editing_mode = EMACS
+            elif self.confirm_text or self.prompt_command or self.command_mode:
                 app.editing_mode = VI if self.session.options.status_keys is EditingKeys.VI else EMACS
             else:
                 app.editing_mode = VI if self.session.options.mode_keys is EditingKeys.VI else EMACS
@@ -1216,8 +1243,30 @@ class ClientState:
         "The colour scheme of the theme this client is on."
         return theme(self.theme_in_use)
 
-    def _focus_target(self) -> AnyContainer | None:
+    def _focus_target(self) -> FocusableElement | None:
         "What the keyboard should reach, or None to leave the focus where it is."
+        # The polkit box holds the keyboard over everything.
+        auth = self.layout_manager.auth_box
+        if auth.shows():
+            return auth.answer_window()
+        target = self._focus_target_under_the_box()
+        layout = self.app.layout
+        if not layout.has_focus(auth.answer_window()):
+            return target
+        # The box went. Its line empties, and the keyboard goes back to
+        # what had it before, while that still draws; left on a box
+        # that no longer draws, keys would type into nothing.
+        self.auth_buffer.reset()
+        if target is not None:
+            return target
+        previous = layout.previous_control
+        if previous is not None and previous in layout.find_all_controls():
+            return previous
+        pane = self.session.arrangement.get_active_pane_for(self.app)
+        return None if pane is None else pane.terminal
+
+    def _focus_target_under_the_box(self) -> AnyContainer | None:
+        "What the keyboard should reach while no polkit box shows, or None to leave the focus where it is."
         # Pop-up displayed?
         if self.display_popup:
             return self.layout_manager.popup_dialog

@@ -126,6 +126,8 @@ async def upgrade(pymux: Pymux, command: list[str], close_windows: bool = False)
         await pymux.audio.pause()
         # And the portal's private bus, for the same reason.
         await pymux.portal.pause()
+        # And the polkit agent, whose bus connection the exec closes.
+        await pymux.polkit.pause()
         # And each compositor that holds no window, for the same reason.
         # One with windows crosses the exec. Lillecarl/pyterm#1004.
         await pymux.wayland.pause(keep_windows=True)
@@ -176,6 +178,7 @@ async def upgrade(pymux: Pymux, command: list[str], close_windows: bool = False)
         pymux.wayland.take_back()
         pymux.audio.resume()
         pymux.portal.resume()
+        pymux.polkit.resume()
         pymux.wayland.resume()
         raise
 

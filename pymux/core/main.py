@@ -49,6 +49,7 @@ from ..options.server_options import ServerOptions
 from ..options.session_options import SessionOptions
 from ..options.user_options import SCOPES as USER_OPTION_SCOPES
 from ..plugin_api.runner import Plugins
+from ..polkit.agent import PolkitAgent
 from ..rc import STARTUP_COMMANDS
 from ..shims import Shims
 from ..terminals import Terminals
@@ -193,6 +194,9 @@ class Pymux:
         # The compositor's task starts again in `running`.
         "wayland": Keep.REBUILT,
         "portal": Keep.REBUILT,
+        # A request polkitd asked crosses no exec: the bus connection
+        # closes, and polkitd reads that as a no. The agent registers again.
+        "polkit": Keep.REBUILT,
         "audio": Keep.REBUILT,
         "browsers": Keep.DROPPED,  # each one goes with its program, which the upgrade ends
         # Tables, indexes and what the server last pushed.
@@ -296,6 +300,9 @@ class Pymux:
         # The light or dark scheme those panes' programs read. `portal.py`
         # says where. Lillecarl/pyterm#814.
         self.portal = Portal(self)
+        # The polkit agent of the logind session this server runs in.
+        # `pymux/polkit/agent.py` says when it serves. Lillecarl/pyterm#1093.
+        self.polkit = PolkitAgent(self)
         # Sound to and from the client used last. `audio.py` says what
         # each mode costs. Lillecarl/pyterm#659.
         self.audio = AudioServer(self)
@@ -768,6 +775,7 @@ class Pymux:
             tasks.start_soon(self.actions.keep, lambda: self.options.action_log_limit)
             tasks.start_soon(self.wayland.keep)
             tasks.start_soon(self.portal.keep)
+            tasks.start_soon(self.polkit.keep)
             tasks.start_soon(self.audio.keep)
             tasks.start_soon(self.drag_and_drop.prune_drops)
             tasks.start_soon(self.plugins.keep)
@@ -1433,6 +1441,8 @@ class Pymux:
         # Both are why the reply calls this again.
         self.terminals.sync_cell_size()
         self.terminals.sync_color_scheme()
+        # The first client that may answer brings the polkit agent back.
+        self.polkit.clients_changed()
 
         return client_state
 
@@ -1462,3 +1472,5 @@ class Pymux:
         # And the client that spoke for the panes may be the one gone.
         self.terminals.sync_cell_size()
         self.terminals.sync_color_scheme()
+        # And the last that could answer polkit: the agent steps aside.
+        self.polkit.clients_changed()
