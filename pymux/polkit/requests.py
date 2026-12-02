@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import pwd
+import secrets
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -85,6 +86,11 @@ class Request:
     #: can tell what they are answering for.
     pane_id: PaneId | None = None
     program: str = ""
+    #: What names the request on a peer link: never the cookie, which
+    #: with the password would answer polkitd. Lillecarl/pyterm#1094.
+    ident: str = field(default_factory=lambda: secrets.token_hex(8))
+    #: The server the request came from, empty for this one's own.
+    server: str = ""
     #: Which of `users` the conversation runs for.
     user_index: int = 0
     #: What the helper waits for now, or None between prompts.

@@ -149,6 +149,12 @@ class Capability(StrEnum):
     #: SSH connection, and answers `browser-started`, later
     #: `browser-ended`. Only over SSH, as `FORWARDS`. Lillecarl/pyterm#1068.
     BROWSERS = "browsers"
+    #: The owner shows a polkit request to a peer's person: `polkit-ask`
+    #: with the whole request, again whenever it changes, and
+    #: `polkit-done` when it ends. The peer sends back what its person
+    #: did (`polkit-answer`), and says whether anybody there may answer
+    #: (`polkit-answerers`). Lillecarl/pyterm#1094.
+    POLKIT = "polkit"
 
 
 #: The version each capability came with, while each was a version. A
@@ -555,6 +561,22 @@ class Packet(StrEnum):
     # `data`, or no `data`. Lillecarl/pyterm#992.
     CLIPBOARD_ASK = "clipboard-ask"
     CLIPBOARD_ANSWER = "clipboard-answer"
+    # Owner to peer: a polkit request under `request`, whole, each time
+    # it changes; `polkit-done` when it ends. Peer to owner: what the
+    # person did, `reply` with the answer as `data`; and `polkit-answerers`,
+    # whether anybody there may answer, as `data`. Lillecarl/pyterm#1094.
+    POLKIT_ASK = "polkit-ask"
+    POLKIT_DONE = "polkit-done"
+    POLKIT_ANSWER = "polkit-answer"
+    POLKIT_ANSWERERS = "polkit-answerers"
+
+
+class PolkitReply(StrEnum):
+    "What a peer's person did with a polkit request (`polkit-answer`)."
+
+    ANSWER = "answer"
+    REFUSE = "refuse"
+    NEXT_USER = "next-user"
 
 
 class Field(StrEnum):
@@ -743,6 +765,17 @@ class Field(StrEnum):
     TARGETS = "targets"
     #: In `run-command`: a peer forwarded it, for a person at the peer.
     FORWARDED = "forwarded"
+    #: In `polkit-ask`: the action, the users polkit accepts and the one
+    #: asked for, what PAM asks and whether the answer may show, and what
+    #: PAM said along the way, as [text, error] pairs. Lillecarl/pyterm#1094.
+    ACTION_ID = "action-id"
+    USERS = "users"
+    USER = "user"
+    PROMPT = "prompt"
+    ECHO = "echo"
+    NOTES = "notes"
+    #: In `polkit-answer`: a `PolkitReply`.
+    REPLY = "reply"
 
 
 class PageAction(StrEnum):

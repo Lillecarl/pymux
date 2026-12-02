@@ -35,24 +35,30 @@ import math
 import os
 import shlex
 import sys
+import weakref
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Final
 
 import anyio
 import psutil
+from libpymux.protocol import Capability, Field, Packet, PolkitReply
 
-from ..enums import PolkitUnattended, Woke
+from ..enums import PolkitAudience, PolkitUnattended, Woke
 from .policy import audience, may_answer
+from .remote import RemoteRequest, ask_packet, done_packet, remote_of, update
 from .requests import Outcome, Requests
 
 if TYPE_CHECKING:
     import anyio.abc
     from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
-    from dbus_fast import Message
+    from dbus_fast import Message as BusMessage
     from dbus_fast.aio import MessageBus
+    from libpymux.protocol import Message
 
     from ..connection.client_state import ClientState
     from ..core.main import Pymux
+    from ..mirror.link import PeerLink
+    from ..mirror.peer import Peer
     from .requests import Request
 
 __all__ = ["AgentState", "PolkitAgent", "available"]
@@ -143,9 +149,16 @@ class PolkitAgent:
         self._tasks: anyio.abc.TaskGroup | None = None
         #: The unique bus name of polkitd, the only caller answered.
         self._authority = ""
+        #: The requests owners showed this server's person, oldest first.
+        self.remote: list[RemoteRequest] = []
+        #: What each peer link was last sent of each request, by ident:
+        #: an unchanged request goes once, and a link answers only what
+        #: it was shown. Weak, since a link that goes is never named again.
+        self._sent: weakref.WeakKeyDictionary[PeerLink, dict[str, Message]] = weakref.WeakKeyDictionary()
 
     def _changed(self) -> None:
         self.pymux.invalidate(Woke.POLKIT_CHANGED)
+        self._tell_links()
 
     # What a client's box asks.
 
@@ -153,7 +166,7 @@ class PolkitAgent:
         web = self.pymux.options.polkit_web
         return [one for one in self.pymux.clients if may_answer(one, web)]
 
-    def audience_of(self, request: Request) -> list[ClientState]:
+    def audience_of(self, request: Request | RemoteRequest) -> list[ClientState]:
         "The clients that show `request` now."
         place = None
         if request.pane_id is not None:
@@ -166,28 +179,140 @@ class PolkitAgent:
             self.pymux.options.polkit_audience,
         )
 
-    def shown_to(self, client_state: ClientState) -> Request | None:
-        "The request a client shows: the oldest it is in the audience of."
+    def anything_waits(self) -> bool:
+        "Whether any request waits, this server's or a peer link's: the cheap question before `shown_to`."
+        return bool(self.requests.pending or self.remote)
+
+    def shown_to(self, client_state: ClientState) -> Request | RemoteRequest | None:
+        "The request a client shows: the oldest of this server's it is in the audience of, then of a peer link's."
         for request in self.requests.pending:
             if request.outcome is None and client_state in self.audience_of(request):
                 return request
+        for remote in self.remote:
+            if client_state in self.audience_of(remote):
+                return remote
         return None
 
     def answer(self, client_state: ClientState, text: str) -> bool:
         "What a person typed into the box. Only a client the request shows to answers it."
         request = self.shown_to(client_state)
+        if isinstance(request, RemoteRequest):
+            answered = request.reply(PolkitReply.ANSWER, text)
+            self.pymux.invalidate(Woke.POLKIT_CHANGED)
+            return answered
         return request is not None and self.requests.answer(request, text)
 
     def dismiss(self, client_state: ClientState) -> None:
         "A person said no: the request ends for every client."
         request = self.shown_to(client_state)
-        if request is not None:
+        if isinstance(request, RemoteRequest):
+            request.reply(PolkitReply.REFUSE)
+            self._forget(request)
+        elif request is not None:
             self.requests.end(request, Outcome.DISMISSED)
 
     def next_user(self, client_state: ClientState) -> None:
         request = self.shown_to(client_state)
-        if request is not None:
+        if isinstance(request, RemoteRequest):
+            request.reply(PolkitReply.NEXT_USER)
+        elif request is not None:
             self.requests.next_user(request)
+
+    # The owner's end of a peer link: a person reaches this server's
+    # panes through a server of their own. Lillecarl/pyterm#1094.
+
+    def links_that_may_answer(self) -> list[PeerLink]:
+        "The peer links whose peer said somebody there may answer."
+        return [link for link in self.pymux.peer_links() if link.can(Capability.POLKIT) and link.polkit_answerers]
+
+    def links_of(self, request: Request) -> list[PeerLink]:
+        "The links that show `request`: those that mirror its pane, else every link that may answer."
+        links = self.links_that_may_answer()
+        if request.pane_id is None or self.pymux.options.polkit_audience is PolkitAudience.ALL:
+            return links
+        mirroring = [link for link in links if request.pane_id in link.sources]
+        return mirroring or links
+
+    def _tell_links(self) -> None:
+        "Send each link what changed of the requests it shows, and `polkit-done` for those it no longer does."
+        for link in self.pymux.peer_links():
+            sent = self._sent.setdefault(link, {})
+            shown = {request.ident: request for request in self.requests.pending if link in self.links_of(request)}
+            for ident in [ident for ident in sent if ident not in shown]:
+                del sent[ident]
+                link.queue(done_packet(ident))
+            for ident, request in shown.items():
+                packet = ask_packet(request)
+                if sent.get(ident) != packet:
+                    sent[ident] = packet
+                    link.queue(packet)
+
+    def link_replied(self, link: PeerLink, packet: Message) -> None:
+        "What a peer's person did with a request this link was shown. A link not shown it is not heard."
+        ident = str(packet.get(Field.REQUEST, ""))
+        request = next((one for one in self.requests.pending if one.ident == ident), None)
+        if request is None or ident not in self._sent.get(link, {}):
+            return
+        reply = packet.get(Field.REPLY)
+        if reply == PolkitReply.ANSWER:
+            self.requests.answer(request, str(packet.get(Field.DATA, "")))
+        elif reply == PolkitReply.REFUSE:
+            self.requests.end(request, Outcome.DISMISSED)
+        elif reply == PolkitReply.NEXT_USER:
+            self.requests.next_user(request)
+
+    def link_answerers(self, link: PeerLink, packet: Message) -> None:
+        "Whether anybody at a link's peer may answer, as it says."
+        link.polkit_answerers = bool(packet.get(Field.DATA))
+        self.clients_changed()
+        self._tell_links()
+
+    def link_gone(self, link: PeerLink) -> None:
+        self._sent.pop(link, None)
+        self.clients_changed()
+
+    # The peer's end: an owner shows this server's person its requests.
+
+    def remote_asked(self, peer: Peer, packet: Message) -> None:
+        ident = str(packet.get(Field.REQUEST, ""))
+        remote = next((one for one in self.remote if one.ident == ident and one.send == peer.send), None)
+        if remote is None:
+            remote = remote_of(packet, peer.server or peer.address, peer.send)
+            self.remote.append(remote)
+        else:
+            update(remote, packet)
+        owner_pane = packet.get(Field.PANE_ID)
+        mirror = peer.tree.panes.get(owner_pane) if isinstance(owner_pane, int) else None
+        remote.pane_id = None if mirror is None else mirror.pane_id
+        self.pymux.invalidate(Woke.POLKIT_CHANGED)
+
+    def remote_done(self, peer: Peer, packet: Message) -> None:
+        ident = str(packet.get(Field.REQUEST, ""))
+        for remote in [one for one in self.remote if one.ident == ident and one.send == peer.send]:
+            self._forget(remote)
+
+    def owner_gone(self, peer: Peer) -> None:
+        "A link to an owner went: what it showed here ends with it."
+        for remote in [one for one in self.remote if one.send == peer.send]:
+            self._forget(remote)
+
+    def _forget(self, remote: RemoteRequest) -> None:
+        if remote in self.remote:
+            self.remote.remove(remote)
+            self.pymux.invalidate(Woke.POLKIT_CHANGED)
+
+    def tell_owners(self) -> None:
+        "Tell each owner this server links to whether anybody here may answer its requests."
+        owners = [
+            peer
+            for peer in self.pymux.peers.by_address.values()
+            if peer.connected and peer.accepted and peer.can(Capability.POLKIT)
+        ]
+        if not owners:
+            return
+        answerers = bool(self.clients_that_may_answer())
+        for peer in owners:
+            peer.send({Field.CMD: Packet.POLKIT_ANSWERERS, Field.DATA: answerers})
 
     # Requests from polkitd.
 
@@ -223,13 +348,14 @@ class PolkitAgent:
         """
         if self.pymux.options.polkit_unattended is PolkitUnattended.WAIT:
             return True
-        return bool(self.clients_that_may_answer())
+        return bool(self.clients_that_may_answer()) or bool(self.links_that_may_answer())
 
     def clients_changed(self) -> None:
-        "A client came, went, or became read-only: serve, or step aside."
+        "A client or a peer's person came, went, or became read-only: serve, or step aside; and tell the owners."
         self._changed_event.set()
         if self._scope is not None and not self.wanted():
             self._scope.cancel()
+        self.tell_owners()
 
     def option_changed(self) -> None:
         "`polkit-agent` or `polkit-unattended` moved: stop, and start again as they say."
@@ -377,23 +503,23 @@ class PolkitAgent:
     def _on_message(
         self,
         bus: MessageBus,
-        message: Message,
+        message: BusMessage,
         restart: anyio.Event,
         sessions_moved: MemoryObjectSendStream[None],
-    ) -> Message | bool | None:
-        from dbus_fast import Message, MessageType
+    ) -> BusMessage | bool | None:
+        import dbus_fast
 
-        if message.message_type is MessageType.SIGNAL:
+        if message.message_type is dbus_fast.MessageType.SIGNAL:
             if message.member == "NameOwnerChanged" and message.body and message.body[0] == POLKIT_NAME:
                 restart.set()
             elif message.member in ("SessionNew", "SessionRemoved"):
                 with contextlib.suppress(anyio.ClosedResourceError, anyio.BrokenResourceError):
                     sessions_moved.send_nowait(None)
             return None
-        if message.message_type is not MessageType.METHOD_CALL or message.path != AGENT_PATH:
+        if message.message_type is not dbus_fast.MessageType.METHOD_CALL or message.path != AGENT_PATH:
             return None
         if message.sender != self._authority:
-            return Message.new_error(
+            return dbus_fast.Message.new_error(
                 message, "org.freedesktop.DBus.Error.AccessDenied", "Only polkitd asks this agent."
             )
         if message.interface != AGENT_INTERFACE:
@@ -404,16 +530,16 @@ class PolkitAgent:
             request = self.requests.find(str(message.body[0]))
             if request is not None:
                 self.requests.end(request, Outcome.CANCELLED)
-            return Message.new_method_return(message)
+            return dbus_fast.Message.new_method_return(message)
         return None
 
-    def _begin_authentication(self, bus: MessageBus, message: Message) -> Message | bool:
-        from dbus_fast import Message
+    def _begin_authentication(self, bus: MessageBus, message: BusMessage) -> BusMessage | bool:
+        from dbus_fast import Message as BusMessage
 
         action_id, text, _icon, details, cookie, identities = message.body
         users = _users_of(identities)
         if not users or self._tasks is None:
-            return Message.new_error(message, CANCELLED_ERROR, "pymux can ask for no user polkit named.")
+            return BusMessage.new_error(message, CANCELLED_ERROR, "pymux can ask for no user polkit named.")
         request = self.begin(cookie, action_id, text, dict(details), users)
         self._tasks.start_soon(self.requests.run, request)
         self._tasks.start_soon(_reply_when_done, bus, message, request)
@@ -435,16 +561,16 @@ def _users_of(identities: list[Any]) -> list[str]:
     return users
 
 
-async def _reply_when_done(bus: MessageBus, message: Message, request: Request) -> None:
-    from dbus_fast import Message
+async def _reply_when_done(bus: MessageBus, message: BusMessage, request: Request) -> None:
+    from dbus_fast import Message as BusMessage
 
     await request.done.wait()
     if not bus.connected:
         return
     if request.outcome is Outcome.AUTHORIZED:
-        bus.send(Message.new_method_return(message))
+        bus.send(BusMessage.new_method_return(message))
     else:
-        bus.send(Message.new_error(message, CANCELLED_ERROR, "The request ended: %s." % (request.outcome,)))
+        bus.send(BusMessage.new_error(message, CANCELLED_ERROR, "The request ended: %s." % (request.outcome,)))
 
 
 async def _call(

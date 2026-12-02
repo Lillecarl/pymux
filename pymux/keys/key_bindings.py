@@ -274,7 +274,7 @@ class PymuxKeyBindings:
         # `checks.pymux-keystroke`. The switch runs once per lookup,
         # and nothing when no request waits. Lillecarl/pyterm#1093.
         def auth_shows() -> bool:
-            return bool(pymux.polkit.requests.pending) and pymux.get_client_state().layout_manager.auth_box.shows()
+            return pymux.polkit.anything_waits() and pymux.get_client_state().layout_manager.auth_box.shows()
 
         auth_box_bindings = _auth_box_bindings(pymux)
 

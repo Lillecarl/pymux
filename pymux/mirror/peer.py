@@ -791,6 +791,9 @@ class Peer:
                             break
                         if self.accepted and self.can(Capability.FORWARDS):
                             tasks.start_soon(self._forwards_back, stream)
+                        if self.accepted:
+                            # Whether anybody here answers the owner's polkit requests.
+                            self.tree.pymux.polkit.tell_owners()
                 if refused is not None:
                     self.error = refused
                     logger.warning("The link to %s cannot work: %s", self.address, refused)
@@ -806,6 +809,7 @@ class Peer:
             self.log_asks.gone()
             self.plugin_asks.gone()
             self.relays.gone()
+            self.tree.pymux.polkit.owner_gone(self)
             self._send.close()
             self.tree.pymux.drag_and_drop.cut_off(
                 [pane for pane in self.tree.panes.values() if not isinstance(pane.terminal, WindowWidget)]
@@ -896,6 +900,12 @@ class Peer:
         if packet.get(Field.CMD) == Packet.CLIPBOARD_ASK:
             if self._tasks is not None:
                 self._tasks.start_soon(self._answer_clipboard, packet)
+            return
+        if packet.get(Field.CMD) == Packet.POLKIT_ASK:
+            self.tree.pymux.polkit.remote_asked(self, packet)
+            return
+        if packet.get(Field.CMD) == Packet.POLKIT_DONE:
+            self.tree.pymux.polkit.remote_done(self, packet)
             return
         if packet.get(Field.CMD) == Packet.RESTARTING:
             self.restart = (

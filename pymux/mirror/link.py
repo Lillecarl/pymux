@@ -114,6 +114,8 @@ class PeerLink:
         "files": Keep.DROPPED,
         # The peer reports its table again on the next link.
         "forwards": Keep.DROPPED,
+        # And whether anybody there answers polkit.
+        "polkit_answerers": Keep.DROPPED,
     }
 
     def __init__(
@@ -137,6 +139,9 @@ class PeerLink:
         #: What the peer forwards for this server, as it last reported
         #: (`Capability.FORWARDS`). Lillecarl/pyterm#976.
         self.forwards: list[dict[str, Any]] = []
+        #: Whether anybody at the peer may answer a polkit request, as
+        #: the peer last said (`Capability.POLKIT`). Lillecarl/pyterm#1094.
+        self.polkit_answerers = False
         #: The version of the link both sides speak (`peer_version`).
         self.version = version
         #: What both sides named, or what `version` implies when the
@@ -354,6 +359,14 @@ class PeerLink:
     def _on_clipboard_password(self, packet: Message) -> None:
         self.connection.pymux.rich_clipboard.peer_password(self, str(packet.get(Field.DATA, "")))
 
+    @_PACKETS.handles(Packet.POLKIT_ANSWER)
+    def _on_polkit_answer(self, packet: Message) -> None:
+        self.connection.pymux.polkit.link_replied(self, packet)
+
+    @_PACKETS.handles(Packet.POLKIT_ANSWERERS)
+    def _on_polkit_answerers(self, packet: Message) -> None:
+        self.connection.pymux.polkit.link_answerers(self, packet)
+
     def tree_changed(self) -> None:
         "Something the tree holds may have changed (`Pymux.invalidate`)."
         self._tree_changed.set()
@@ -422,6 +435,8 @@ class PeerLink:
         self.files.gone()
         self.connection.pymux.browsers.link_gone(self)
         self.connection.pymux.drag_and_drop.link_gone(self)
+        self.polkit_answerers = False
+        self.connection.pymux.polkit.link_gone(self)
         if viewed:
             self.connection.pymux.terminals.sync_viewers()
             self.connection.pymux.focus.sync_panes()

@@ -30,7 +30,7 @@ from prompt_toolkit.layout.processors import BeforeInput, ConditionalProcessor, 
 if TYPE_CHECKING:
     from prompt_toolkit.formatted_text import StyleAndTextTuples
 
-    from ..polkit.requests import Request
+    from ..polkit.remote import Shown
     from .layout import LayoutManager
 
 __all__ = ["GUARD_SECONDS", "AuthBox"]
@@ -52,10 +52,10 @@ class AuthBox:
         self._box: Container | None = None
         self._answer: Window | None = None
         #: The request this client saw last, and when it first saw it.
-        self._seen: Request | None = None
+        self._seen: Shown | None = None
         self._seen_at = 0.0
 
-    def request(self) -> Request | None:
+    def request(self) -> Shown | None:
         "What this client shows, or None. Notes when a request first shows, for the guard."
         request = self.pymux.polkit.shown_to(self.client_state)
         if request is not self._seen:
@@ -102,7 +102,8 @@ class AuthBox:
         return self._answer
 
     def _title(self) -> StyleAndTextTuples:
-        pending = len([one for one in self.pymux.polkit.requests.pending if one.outcome is None])
+        polkit = self.pymux.polkit
+        pending = len([one for one in polkit.requests.pending if one.outcome is None]) + len(polkit.remote)
         more = "" if pending < 2 else " (1 of %d)" % (pending,)
         return [("class:polkit.title", " Authentication required%s " % (more,))]
 
@@ -116,6 +117,9 @@ class AuthBox:
         def row(label: str, value: str) -> None:
             lines.extend([("class:polkit.label", "%-8s" % (label,)), ("", "%s\n" % (value,))])
 
+        if request.server:
+            # It came over a peer link: the password goes to that server.
+            row("server", request.server)
         row("action", request.action_id)
         row("program", request.program or "pid %s" % (request.subject_pid,))
         row("pane", self._where(request))
@@ -126,7 +130,7 @@ class AuthBox:
         lines.append(("class:polkit.label", "Enter answers, Escape refuses.\n"))
         return lines
 
-    def _where(self, request: Request) -> str:
+    def _where(self, request: Shown) -> str:
         found = self.pymux.place_of_pane_id(request.pane_id)
         if found is None:
             return "none: it runs outside pymux's panes"

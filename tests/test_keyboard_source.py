@@ -11,6 +11,8 @@ keyboard that sends its own key release may not get a second one.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 from pyte.keys.events import FormatOtherKeys, KeyboardFlag
 from session import Client
@@ -59,6 +61,11 @@ class FakeClientState:
     #: client. Lillecarl/pyterm#814.
     last_used = 0
     theme_in_use = DEFAULT_THEME
+
+    #: What the polkit agent reads of every client when one comes or
+    #: goes: a person who may answer, at a terminal. Lillecarl/pyterm#1093.
+    read_only = False
+    client = SimpleNamespace(web_page=False)
 
     def __init__(self, session):
         self.session = session
