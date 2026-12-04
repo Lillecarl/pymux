@@ -15,6 +15,10 @@ const PANE_ID = /^%\d+$/
 
 const frames = atom({ plugin: 'pymux-panes', key: 'frames' } as const, {}, { shape: 'frames-1' })
 
+// Not `pymux`: the pymux skill that ships beside this plugin holds that name,
+// and Claude Code refuses a command that clashes with one, failing session.start.
+const COMMAND = 'pymux-pane'
+
 // The panes a loop mirrors. A loop ends when its pane leaves this set.
 const watched = new Set<string>()
 
@@ -87,7 +91,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     await $.command.register({
-      name: 'pymux',
+      name: COMMAND,
       description: 'Mirror a pymux pane live in a pane here; with no pane, list the panes',
       argumentHint: '%pane',
     })
@@ -95,7 +99,7 @@ export const register: Register = on => {
     return started
   })
 
-  on('command.run', { command: 'pymux' }, async ($, e) => {
+  on('command.run', { command: COMMAND }, async ($, e) => {
     const pane = e.args.trim()
     if (!pane) {
       const listed = await pymux($, [
@@ -106,7 +110,7 @@ export const register: Register = on => {
       ])
       if (listed.code !== 0) return { text: failed(listed, 'pymux list-panes') }
 
-      return { text: `Run /pymux %N to mirror one:\n${listed.stdout.trimEnd()}` }
+      return { text: `Run /${COMMAND} %N to mirror one:\n${listed.stdout.trimEnd()}` }
     }
     if (!PANE_ID.test(pane)) return { text: `pymux: "${pane}" is no pane id; a pane id reads %5` }
     const isPlaced = await open($, pane)
