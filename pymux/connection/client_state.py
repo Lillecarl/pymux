@@ -68,6 +68,7 @@ if TYPE_CHECKING:
 
     from ..core.main import Pymux
     from ..graphics.window_frames import WindowView
+    from ..jobs.listed import ListedJob, Unanswered
     from ..layout.border_drag import BorderDrag
     from ..url_mode import UrlMode
     from .client import ClientRole
@@ -189,6 +190,9 @@ class ClientState:
         "choose_window_index": Keep.SAVED,
         "choose_window_along": Keep.DROPPED,
         "chooser_carrying": Keep.DROPPED,
+        # Asked again when the chooser opens.
+        "chooser_linked": Keep.DROPPED,
+        "chooser_unanswered": Keep.DROPPED,
         "choose_window_filter": Keep.SAVED,
         "choose_window_command": Keep.SAVED,
         "popups": Keep.DROPPED,  # a few seconds each
@@ -406,6 +410,11 @@ class ClientState:
         #: on; while it is held, the walking keys move the window and
         #: the point goes with it.
         self.chooser_carrying = False
+        #: The rows of the servers this one links to, for a chooser of
+        #: what a server holds, as they answered when it opened, and the
+        #: servers that did not answer. Lillecarl/pyterm#1100.
+        self.chooser_linked: list[ListedJob] = []
+        self.chooser_unanswered: list[Unanswered] = []
 
         #: Where Escape puts this client back, as (session, window).
         #: The window chooser has no preview of its own: it switches

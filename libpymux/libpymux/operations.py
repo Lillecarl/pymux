@@ -622,15 +622,20 @@ def carries(record: JobRecord, wanted: Mapping[str, str | None]) -> bool:
 
 
 def jobs(tags: Mapping[str, str | None] | None = None) -> Operation[list[JobRecord]]:
-    "Every job the server remembers, oldest first, or those carrying every tag."
-    found = yield from sql("SELECT %s FROM jobs ORDER BY id" % (_JOB_COLUMNS,))
-    tagged = yield from sql("SELECT job_id, key, value FROM job_tags")
+    """
+    Every job the server remembers, oldest first, or those carrying every tag.
+    Its own: the tables hold the jobs of the servers it links to as well.
+    """
+    found = yield from sql("SELECT %s FROM jobs WHERE server = '' ORDER BY id" % (_JOB_COLUMNS,))
+    tagged = yield from sql("SELECT job_id, key, value FROM job_tags WHERE server = ''")
     return [record for record in _job_records(found, tagged) if carries(record, tags or {})]
 
 
 def job(job_id: int) -> Operation[JobRecord | None]:
-    found = yield from sql("SELECT %s FROM jobs WHERE id = :id" % (_JOB_COLUMNS,), {"id": job_id})
-    tagged = yield from sql("SELECT job_id, key, value FROM job_tags WHERE job_id = :id", {"id": job_id})
+    found = yield from sql("SELECT %s FROM jobs WHERE server = '' AND id = :id" % (_JOB_COLUMNS,), {"id": job_id})
+    tagged = yield from sql(
+        "SELECT job_id, key, value FROM job_tags WHERE server = '' AND job_id = :id", {"id": job_id}
+    )
     return first(_job_records(found, tagged))
 
 

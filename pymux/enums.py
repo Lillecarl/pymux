@@ -350,6 +350,7 @@ class Woke(StrEnum):
     #: Another server's sessions changed, and the mirrors here follow.
     #: Lillecarl/pyterm#761.
     TREE_MIRRORED = "the sessions of another server changed"
+    LINKED_ROWS = "the rows a linked server holds arrived"
     #: A server that mirrors this one has another size for a window.
     PEER_RESIZED = "a server that mirrors a window here has another size for it"
 

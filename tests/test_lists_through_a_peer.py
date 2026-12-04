@@ -1,0 +1,149 @@
+"""
+A list on a server that links to others lists what each of them holds,
+and every row names the server it came from. Jobs belong to a server,
+not to a session, so prefix J on a peer listed none of the owner's.
+Lillecarl/pyterm#1099, Lillecarl/pyterm#1100.
+"""
+
+from __future__ import annotations
+
+import pytest
+from prompt_toolkit.application.current import set_app
+from test_a_server_mirrors_a_server import run_as, shown_here, the_probe_does_not_leave_this_machine, two_servers, until
+
+from pymux.chooser import LISTS_LINKED_SERVERS
+from pymux.commands import CommandException
+from pymux.enums import Chooser
+from pymux.query import SEEDS, ask
+
+__all__ = ["the_probe_does_not_leave_this_machine", "two_servers"]
+
+SEED = {name: sql for name, sql, _description in SEEDS}
+
+#: The kinds of chooser that list this server's rows alone. It only
+#: shrinks: a kind leaves it when its rows come from every linked server.
+STILL_THIS_SERVERS = {Chooser.BUFFER, Chooser.OPTIONS, Chooser.NOTIFICATIONS, Chooser.CLIENT}
+
+
+def test_every_chooser_kind_says_where_its_rows_come_from():
+    "A new kind of chooser lists every linked server's rows, or joins the list above on purpose."
+    assert set(Chooser) == {Chooser.WINDOW} | LISTS_LINKED_SERVERS | STILL_THIS_SERVERS
+    assert not LISTS_LINKED_SERVERS & STILL_THIS_SERVERS
+
+
+def listed(client) -> list[tuple[str, int, str]]:
+    return [(row.server, row.id, row.command) for row in client.layout_manager.chooser.chooser_matches()]
+
+
+async def linked(owner, peer, client, on_the_mirror: bool):
+    "The peer linked to the owner, and the client on the mirrored session or back on its own."
+    await shown_here(owner, peer, client)
+    if not on_the_mirror:
+        (own,) = [session for session in peer.sessions if session.remote is None]
+        peer.attach_client_to(client, own)
+
+
+@pytest.mark.parametrize("on_the_mirror", [True, False], ids=["on-the-mirror", "on-its-own-session"])
+async def test_the_job_chooser_here_lists_the_jobs_there(two_servers, on_the_mirror):
+    owner, peer, client = two_servers
+    owner.jobs.submit("echo there", None)
+    peer.jobs.submit("echo here", None)
+    await linked(owner, peer, client, on_the_mirror)
+
+    run_as(peer, client, "choose-job")
+    assert client.chooser is Chooser.JOB
+    # Both servers number their jobs from 1: the server tells the two apart.
+    await until(
+        lambda: sorted(listed(client)) == [("", 1, "echo here"), (owner.socket_name, 1, "echo there")],
+        "the owner's job is listed beside this server's",
+        seen=lambda: listed(client),
+    )
+
+    drawn = "".join(text for _style, text, *_ in client.layout_manager.chooser._choose_job_tokens())
+    (there,) = peer.peers.by_address.values()
+    assert "%s: 1 " % (there.server,) in drawn, drawn
+
+
+async def test_enter_on_a_job_there_says_where_it_runs(two_servers):
+    "Opening a job of another server is not built yet: the person is told, and nothing here opens."
+    owner, peer, client = two_servers
+    owner.jobs.submit("echo there", None)
+    await linked(owner, peer, client, on_the_mirror=False)
+    run_as(peer, client, "choose-job")
+    await until(lambda: listed(client), "the owner's job is listed")
+
+    with set_app(client.app):
+        client.layout_manager.chooser.choose_pointed_job()
+    (there,) = peer.peers.by_address.values()
+    assert client.chooser is None
+    assert client.message == "Job 1 runs on %s; open it there." % (there.server,)
+
+
+async def test_a_server_that_cannot_answer_says_so_in_the_chooser(two_servers, monkeypatch):
+    owner, peer, client = two_servers
+    peer.jobs.submit("echo here", None)
+    await linked(owner, peer, client, on_the_mirror=False)
+    (there,) = peer.peers.by_address.values()
+
+    async def refuses(*_arguments, **_keywords):
+        raise CommandException("no such column: server")
+
+    monkeypatch.setattr(there, "run_command", refuses)
+    run_as(peer, client, "choose-job")
+    chooser = client.layout_manager.chooser
+
+    def drawn() -> str:
+        return "".join(text for _style, text, *_ in chooser._choose_job_tokens())
+
+    await until(lambda: "no such column: server" in drawn(), "the chooser says why the owner is missing", seen=drawn)
+    assert listed(client) == [("", 1, "echo here")]
+
+
+async def test_sql_here_reads_the_jobs_there(two_servers):
+    owner, peer, client = two_servers
+    owner.jobs.submit("echo there", None)
+    peer.jobs.submit("echo here", None)
+    await linked(owner, peer, client, on_the_mirror=False)
+
+    answer = await ask(peer, "SELECT server, id, command FROM jobs ORDER BY server", {}, 0, 10)
+    assert answer.rows == [("", 1, "echo here"), (owner.socket_name, 1, "echo there")]
+
+    mine = await ask(peer, "SELECT server, id FROM jobs WHERE server = ''", {}, 0, 10)
+    assert mine.rows == [("", 1)]
+
+
+async def test_a_tag_there_joins_only_the_job_it_was_put_on(two_servers):
+    "Both servers have a job 1; the tag of the owner's must not join this server's."
+    owner, peer, client = two_servers
+    owner.jobs.submit("echo there", None, [("deploy", None)])
+    peer.jobs.submit("echo here", None)
+    await linked(owner, peer, client, on_the_mirror=False)
+
+    answer = await ask(peer, SEED["by_tag"], {"tag": "deploy"}, 0, 10)
+    assert answer.rows == [(owner.socket_name, 1, "echo there")]
+
+
+async def test_recent_caps_every_server_together(two_servers):
+    owner, peer, client = two_servers
+    owner.jobs.submit("echo there", None)
+    peer.jobs.submit("echo here", None)
+    await linked(owner, peer, client, on_the_mirror=False)
+
+    answer = await ask(peer, SEED["recent"], {"n": "1"}, 0, 10)
+    assert len(answer.rows) == 1
+
+
+async def test_two_servers_linked_both_ways_list_each_job_once(two_servers):
+    "The owner answers with its own rows only, or a link back would ask in a circle."
+    owner, peer, client = two_servers
+    owner.jobs.submit("echo there", None)
+    peer.jobs.submit("echo here", None)
+    await linked(owner, peer, client, on_the_mirror=False)
+    owner.handle_command("connect %s" % (peer.socket_name,))
+    (back,) = owner.peers.by_address.values()
+    await until(lambda: back.accepted, "the owner links back")
+
+    answer = await ask(peer, "SELECT server, command FROM jobs ORDER BY server", {}, 0, 10)
+    assert answer.rows == [("", "echo here"), (owner.socket_name, "echo there")]
+    answer = await ask(owner, "SELECT server, command FROM jobs ORDER BY server", {}, 0, 10)
+    assert answer.rows == [("", "echo there"), (peer.socket_name, "echo here")]

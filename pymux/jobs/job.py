@@ -21,6 +21,7 @@ from pymux.commands import CommandException
 from pymux.tags import Tags, spelled
 
 if TYPE_CHECKING:
+    from .listed import ListedJob
     from .pipes import JobPipes
 
 
@@ -260,7 +261,7 @@ def seconds(timeout: float) -> str:
     return "%d" % timeout if timeout == int(timeout) else "%s" % timeout
 
 
-def describe(job: Job) -> str:
+def describe(job: Job | ListedJob) -> str:
     "One line for `list-jobs`: id, state, age, command, and what tags it."
     if job.is_done:
         if job.error is not None:

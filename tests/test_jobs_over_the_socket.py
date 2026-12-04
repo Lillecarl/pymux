@@ -167,4 +167,4 @@ def test_saved_queries_answer_over_the_wire(server):
     answered = cli(server, "sql", "--json", "--run", "by_tag", "--param", "tag=session")
     assert answered.returncode == 0, answered.stderr
     rows = json.loads(answered.stdout.decode())["rows"]
-    assert rows == [{"id": 1, "command": "echo one"}]
+    assert rows == [{"server": "", "id": 1, "command": "echo one"}]

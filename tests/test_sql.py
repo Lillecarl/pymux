@@ -224,7 +224,7 @@ async def test_the_seeds_are_kept():
         said = await _ask(pymux, state, "sql --list")
         assert "running" in said[0] and "failed" in said[0] and "recent" in said[0]
         said = await _ask(pymux, state, "sql --run recent --param n=5 --json")
-        assert json.loads(said[0])["columns"] == ["id", "command", "status", "returncode"]
+        assert json.loads(said[0])["columns"] == ["server", "id", "command", "status", "returncode"]
 
 
 async def test_the_cap_names_its_truncation():

@@ -123,7 +123,7 @@ async def test_by_tag_finds_what_a_key_names():
                 said = list(pymux.answer.output)
         finally:
             pymux.answer = None
-        assert json.loads(said[0])["rows"] == [{"id": 1, "command": "echo tagged"}]
+        assert json.loads(said[0])["rows"] == [{"server": "", "id": 1, "command": "echo tagged"}]
 
 
 async def test_reaping_forgets_the_tags_with_the_job(monkeypatch):

@@ -15,13 +15,20 @@ lock each other. Lillecarl/pyterm#724.
 async apsw connection runs SQLite in a thread of its own, which is
 what keeps a slow question off the loop. The rows are frozen
 dataclasses, so that thread only reads values that cannot change.
+
+**A table of the servers this one links to holds their rows too**, and
+its `server` column names the server: `''` for this one, the address
+`connect` was given for another (`Table.linked`). `server` is part of
+every key, since each server numbers its jobs from 1. `WHERE server =
+''` asks no other server. A question on a connection that runs on the
+loop (Tab completion) reads this server's rows only. Lillecarl/pyterm#1100.
 """
 
 from __future__ import annotations
 
 import gc
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, fields
 from functools import partial
@@ -34,15 +41,21 @@ import apsw.ext
 
 from pymux import async_sqlite, introspect
 
-from .options.tables import LIVE_ROWS, JobTagRow, SavedQueryRow, affinity
+from .commands import CommandException
+from .log import logger
+from .mirror.rows import rows_there
+from .options.tables import LIVE_ROWS, SavedQueryRow, affinity
 
 if TYPE_CHECKING:
     from .core.main import Pymux
+    from .mirror.peer import Peer
 
 __all__ = [
     "SCHEMA_VERSION",
     "SEEDS",
     "Answer",
+    "JobTagView",
+    "JobView",
     "QueryError",
     "ask",
     "is_read_only_query",
@@ -66,8 +79,9 @@ if not apsw.using_amalgamation or not apsw.apsw_version().startswith(apsw.sqlite
 
 #: What this server answers with. Agents read it with `PRAGMA
 #: user_version` and re-read the tables when it differs from what they
-#: were told. 19: `live.key_bindings` has `repeat` and `note`.
-SCHEMA_VERSION = 19
+#: were told. 20: `jobs` and `job_tags` hold the jobs of linked servers,
+#: and `server` names the server of each row.
+SCHEMA_VERSION = 20
 
 #: The questions every boot starts with. A name an agent saves later
 #: replaces one of these for the rest of the boot; the next boot seeds
@@ -75,27 +89,27 @@ SCHEMA_VERSION = 19
 SEEDS = [
     (
         "running",
-        "SELECT id, command FROM jobs WHERE status = 'running' ORDER BY id",
+        "SELECT server, id, command FROM jobs WHERE status = 'running' ORDER BY started",
         "Jobs still running, oldest first.",
     ),
     (
         "failed",
         (
-            "SELECT id, command, returncode, error FROM jobs "
-            "WHERE status = 'done' AND (returncode != 0 OR error IS NOT NULL) ORDER BY id"
+            "SELECT server, id, command, returncode, error FROM jobs "
+            "WHERE status = 'done' AND (returncode != 0 OR error IS NOT NULL) ORDER BY started"
         ),
         "Finished jobs that did not succeed.",
     ),
     (
         "recent",
-        "SELECT id, command, status, returncode FROM jobs ORDER BY id DESC LIMIT :n",
+        "SELECT server, id, command, status, returncode FROM jobs ORDER BY started DESC LIMIT :n",
         "Newest jobs first; :n caps them.",
     ),
     (
         "by_tag",
         (
-            "SELECT DISTINCT j.id, j.command FROM jobs j "
-            "JOIN job_tags t ON t.job_id = j.id WHERE t.key = :tag ORDER BY j.id"
+            "SELECT DISTINCT j.server, j.id, j.command FROM jobs j "
+            "JOIN job_tags t ON t.server = j.server AND t.job_id = j.id WHERE t.key = :tag ORDER BY j.started"
         ),
         "Jobs carrying a tag key; :tag names it.",
     ),
@@ -150,7 +164,7 @@ SEEDS = [
                     " WHERE c.terminal_name IS NOT NULL ORDER BY c.connected"
                 ),
             ),
-            ("job", "SELECT id AS word, command AS says FROM jobs ORDER BY id"),
+            ("job", "SELECT id AS word, command AS says FROM jobs WHERE server = '' ORDER BY id"),
             ("option", "SELECT name AS word, NULL AS says FROM known_options WHERE scope = :scope"),
             (
                 "option-value",
@@ -178,6 +192,8 @@ class JobView:
     the environment, the fds -- which no question should read.
     """
 
+    #: The server that runs it: `''` for this one, or a linked server's address.
+    server: str
     id: int
     command: str
     directory: str | None
@@ -187,6 +203,16 @@ class JobView:
     started: float
     finished: float | None
     pty: int
+
+
+@dataclass(frozen=True, slots=True)
+class JobTagView:
+    "One tag of a job. Not the snapshot's `JobTagRow`, which has no server."
+
+    server: str
+    job_id: int
+    key: str
+    value: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,9 +307,17 @@ class QueryError(Exception):
 type Source = Callable[..., Iterable[Any]]
 
 
-def _jobs(pymux: Pymux) -> Iterator[JobView]:
+def _here(server: object) -> bool:
+    "Whether a question narrowed by `server` reads this server's rows."
+    return server is None or server == ""
+
+
+def _jobs(pymux: Pymux, server: object = None) -> Iterator[JobView]:
+    if not _here(server):
+        return
     for job in pymux.jobs.listing():
         yield JobView(
+            "",
             job.job_id,
             job.command,
             job.directory,
@@ -296,10 +330,32 @@ def _jobs(pymux: Pymux) -> Iterator[JobView]:
         )
 
 
-def _job_tags(pymux: Pymux) -> Iterator[JobTagRow]:
+def _job_tags(pymux: Pymux, server: object = None) -> Iterator[JobTagView]:
+    if not _here(server):
+        return
     for job in pymux.jobs.listing():
         for key, value in job.tags.items():
-            yield JobTagRow(job.job_id, key, value)
+            yield JobTagView("", job.job_id, key, value)
+
+
+async def _linked(pymux: Pymux, table: str, kind: type, server: object = None) -> list[Any]:
+    """
+    The rows of `table` on every linked server, or on the one `server`
+    names. A server that does not answer is left out, and the log says why.
+    """
+    found: list[Any] = []
+
+    async def one(peer: Peer) -> None:
+        try:
+            found.extend(await rows_there(peer, table, kind))
+        except CommandException as error:
+            logger.info("%s left out of %s: %s", peer.address, table, error.message)
+
+    async with anyio.create_task_group() as tasks:
+        for peer in pymux.peers.by_address.values():
+            if server is None or peer.address == server:
+                tasks.start_soon(one, peer)
+    return found
 
 
 def _saved_queries(pymux: Pymux) -> Iterator[SavedQueryRow]:
@@ -396,19 +452,28 @@ def _live(pymux: Pymux, table: str) -> Iterator[Any]:
     return (row for row in rows_of(pymux, mirrored=True) if row.TABLE == table)
 
 
+#: What gives the rows linked servers hold of a table.
+type Linked = Callable[..., Awaitable[list[Any]]]
+
+
 class Table(NamedTuple):
     "A table's rows, what gives them, and the columns an `=` can narrow the giving by."
 
     kind: type
     source: Source
     narrows: tuple[str, ...] = ()
+    #: The rows of the servers this one links to, for a table with a
+    #: `server` column. It narrows by `server` alone.
+    linked: Linked | None = None
 
 
 def tables_of(pymux: Pymux) -> dict[tuple[str, str], Table]:
     "Every table a question sees, by schema and name, with what gives its rows."
     tables = {
-        ("main", "jobs"): Table(JobView, partial(_jobs, pymux)),
-        ("main", "job_tags"): Table(JobTagRow, partial(_job_tags, pymux)),
+        ("main", "jobs"): Table(JobView, partial(_jobs, pymux), ("server",), partial(_linked, pymux, "jobs", JobView)),
+        ("main", "job_tags"): Table(
+            JobTagView, partial(_job_tags, pymux), ("server",), partial(_linked, pymux, "job_tags", JobTagView)
+        ),
         ("main", "saved_queries"): Table(SavedQueryRow, partial(_saved_queries, pymux)),
         ("main", "known_options"): Table(KnownOptionView, partial(_known_options, pymux)),
         # Narrowed, because listing a value can be slow: `theme` reads
@@ -438,8 +503,11 @@ def _declared(kind: type) -> str:
     return "CREATE TABLE x(%s)" % ", ".join(columns)
 
 
-async def _on_loop(source: Source) -> list[Any]:
-    return list(source())
+async def _on_loop(source: Source, linked: Callable[[], Awaitable[list[Any]]] | None) -> list[Any]:
+    rows = list(source())
+    if linked is not None:
+        rows += await linked()
+    return rows
 
 
 class _Rows:
@@ -458,13 +526,24 @@ class _Rows:
         self.names = [field.name for field in fields(table.kind)]
         self.source = table.source
         self.narrows = table.narrows
+        self.linked = table.linked
         self.on_loop = on_loop
+        #: The rows each narrowing built, for this question: a join
+        #: filters a table once per row of the other, and a linked
+        #: server would be asked as often. Only on a worker's
+        #: connection, which lives for one question.
+        self._built: dict[tuple[tuple[str, apsw.SQLiteValue], ...], list[Any]] = {}
 
     def build(self, **narrowed: apsw.SQLiteValue) -> list[Any]:
         source = partial(self.source, **narrowed)
-        if self.on_loop:
-            return apsw.async_run_coro(_on_loop(source))
-        return list(source())
+        if not self.on_loop:
+            return list(source())
+        key = tuple(sorted(narrowed.items()))
+        if key not in self._built:
+            asks_linked = self.linked is not None and narrowed.get("server") != ""
+            linked = partial(self.linked, **narrowed) if asks_linked and self.linked is not None else None
+            self._built[key] = apsw.async_run_coro(_on_loop(source, linked))
+        return self._built[key]
 
     def Create(
         self, connection: apsw.Connection, modulename: str, databasename: str, tablename: str, *args: apsw.SQLiteValue

@@ -11,7 +11,7 @@ import argparse
 import os
 import time
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from prompt_toolkit.application import get_app
 from prompt_toolkit.clipboard import ClipboardData
@@ -43,10 +43,17 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
     from pymux.core.session import Session
     from pymux.ids import PaneId
+    from pymux.jobs.job import Job
+    from pymux.jobs.listed import ListedJob
 
     from .layout.layout import LayoutManager
 
-__all__ = ["ChooserView"]
+__all__ = ["LISTS_LINKED_SERVERS", "ChooserView"]
+
+#: The kinds whose rows come from every server this one links to as
+#: well, each row naming its server. The window chooser lists mirrored
+#: sessions already, since the tree brings them. Lillecarl/pyterm#1100.
+LISTS_LINKED_SERVERS: Final = frozenset({Chooser.JOB})
 
 
 def option_value_of(pymux: Pymux, name: str) -> str:
@@ -460,7 +467,23 @@ class ChooserView:
         state.choose_window_command = ""
         state.choose_window_filter.reset()
         state.choose_window_index = 0
+        state.chooser_linked = []
+        state.chooser_unanswered = []
         get_app().layout.focus(self.chooser_rows_control())
+        if kind in LISTS_LINKED_SERVERS and self.pymux.peers.by_address:
+            self.pymux.spawn_command(self._ask_linked_jobs())
+
+    async def _ask_linked_jobs(self) -> None:
+        "Bring the jobs of the linked servers into the chooser, as they answer."
+        from pymux.jobs.listed import listed_there
+
+        state = self.client_state
+        found, unanswered = await listed_there(self.pymux)
+        if state.chooser is not Chooser.JOB:
+            return
+        state.chooser_linked = found
+        state.chooser_unanswered = unanswered
+        self.pymux.invalidate(Woke.LINKED_ROWS)
 
     def box_chooser_shows(self) -> bool:
         "Whether a chooser of the box kind shows, and not the bar."
@@ -484,12 +507,12 @@ class ChooserView:
 
             return rows_of(self.pymux, self.pymux.notification_center.notifications(), text)
         if kind is Chooser.JOB:
-            from pymux.jobs.job import describe
+            from pymux.jobs.listed import listed_here, newest_first
 
-            jobs = list(reversed(self.pymux.jobs.listing()))
+            jobs = newest_first(listed_here(self.pymux) + self.client_state.chooser_linked)
             if not text:
                 return jobs
-            return [job for job in jobs if text in describe(job).lower()]
+            return [job for job in jobs if text in _job_line(job).lower()]
         if kind is Chooser.CLIENT:
             clients = [client for client in self.pymux.clients if client.session is not None and not client.temporary]
             if not text:
@@ -624,16 +647,23 @@ class ChooserView:
         if pane is None or not self.pymux.show_pane(self.client_state, pane):
             self.client_state.message = "The pane the notification came from is gone."
 
-    def pointed_job(self):
+    def _take_pointed_job(self) -> Job | None:
         """
-        The job the chooser points at, or None for an empty list.
+        Close the chooser, and answer the job it pointed at, or None
+        for an empty list. The chooser lists newest first, so the point
+        opens at the latest job without moving.
 
-        The chooser lists newest first, so the point opens at the
-        latest job without moving.
+        A job of a linked server is listed and not yet opened from
+        here; the message says so. Lillecarl/pyterm#1100.
         """
-        if self.client_state.chooser is not Chooser.JOB:
+        row = self.pointed() if self.client_state.chooser is Chooser.JOB else None
+        self.client_state.chooser = None
+        if row is None:
             return None
-        return self.pointed()
+        if row.server:
+            self.client_state.message = "Job %d runs on %s; open it there." % (row.id, row.label)
+            return None
+        return self.pymux.jobs.get(row.id)
 
     def choose_pointed_job(self) -> None:
         """
@@ -641,11 +671,9 @@ class ChooserView:
         the follow, read-only. The picker closes; Escape closes the
         viewer, which never touches the job. Lillecarl/pyterm#530.
         """
-        job = self.pointed_job()
-        self.client_state.chooser = None
-        if job is None:
-            return
-        self.pymux.spawn_command(self.pymux.overlays.display_job(job, self.client_state.session))
+        job = self._take_pointed_job()
+        if job is not None:
+            self.pymux.spawn_command(self.pymux.overlays.display_job(job, self.client_state.session))
 
     def open_pointed_job_in_pane(self) -> None:
         """
@@ -653,22 +681,18 @@ class ChooserView:
         read-only, that follows the job. Closing the window never
         touches the job. Lillecarl/pyterm#530.
         """
-        job = self.pointed_job()
-        self.client_state.chooser = None
-        if job is None:
-            return
-        self.pymux.spawn_command(self.pymux.overlays.open_job_in_pane(job, self.client_state.session))
+        job = self._take_pointed_job()
+        if job is not None:
+            self.pymux.spawn_command(self.pymux.overlays.open_job_in_pane(job, self.client_state.session))
 
     def take_over_pointed_job(self) -> None:
         """
         Run the pointed job's command again, interactively, in a new
         window. The recorded job is untouched. Lillecarl/pyterm#530.
         """
-        job = self.pointed_job()
-        self.client_state.chooser = None
-        if job is None:
-            return
-        self.pymux.spawn_command(self.pymux.overlays.take_over_job(job, self.client_state.session))
+        job = self._take_pointed_job()
+        if job is not None:
+            self.pymux.spawn_command(self.pymux.overlays.take_over_job(job, self.client_state.session))
 
     def choose_pointed_client(self) -> None:
         """
@@ -733,23 +757,25 @@ class ChooserView:
         out, and a row answers a click by showing its job in the
         overlay, the way Enter does.
         """
-        from pymux.jobs.job import describe
-
         matches = self.chooser_matches()
+        tokens: StyleAndTextTuples = []
         if not matches:
-            return [("class:chooser.hint", " No jobs. ")]
+            tokens.append(
+                ("class:chooser.hint", " No jobs. %s" % ("\n" if self.client_state.chooser_unanswered else ""))
+            )
 
         chosen = self._pointed_index(len(matches))
-        tokens: StyleAndTextTuples = []
         for i, job in enumerate(matches):
             style = "class:chooser.selected" if i == chosen else "class:commandpalette"
             tokens.append(
                 (
                     style,
-                    "%s%s\n" % ("> " if i == chosen else "  ", describe(job)),
+                    "%s%s\n" % ("> " if i == chosen else "  ", _job_line(job)),
                     self._create_chooser_click_handler(i),
                 )
             )
+        for unanswered in self.client_state.chooser_unanswered:
+            tokens.append(("class:chooser.hint", "  %s: %s\n" % unanswered))
         return tokens
 
     def _chooser_box(self) -> Container:
@@ -1100,3 +1126,10 @@ class ChooserView:
             return NotImplemented
 
         return handler
+
+
+def _job_line(job: ListedJob) -> str:
+    "What the job chooser says of a job: `list-jobs`'s line, after the server's name when it is another's."
+    from pymux.jobs.job import describe
+
+    return "%s: %s" % (job.label, describe(job)) if job.server else describe(job)
