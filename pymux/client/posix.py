@@ -76,9 +76,12 @@ class PosixClient(TerminalClient):
         # until a handler takes it, so a resize between the two was lost
         # for good, and the pane kept the old size. Lillecarl/pyterm#613.
         signal.signal(signal.SIGWINCH, winch_handler)
-        self._start_gui(detach_other_clients, color_depth)
 
         with raw_mode(sys.stdin.fileno()):
+            # Inside raw mode: `start-gui` asks the terminal what it
+            # does, and in cooked mode the driver echoes the answers onto
+            # the screen the person goes back to. Lillecarl/pyterm#1098.
+            self._start_gui(detach_other_clients, color_depth)
             reader = PacketReader()
 
             stdin_fd = sys.stdin.fileno()

@@ -16,6 +16,7 @@ Lillecarl/pyterm#413.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 import sys
@@ -221,6 +222,16 @@ async def test_integrated_client_resets_on_every_way_out(memory_client, error):
     assert pushed == [True]
 
 
+@pytest.fixture
+def keyboard(monkeypatch):
+    "A stdin with a file number, in the raw mode nothing checks."
+    monkeypatch.setattr("pymux.client.posix.raw_mode", lambda fd: contextlib.nullcontext())
+    with open(os.devnull, "rb") as stdin:
+        monkeypatch.setattr(sys, "stdin", stdin)
+        yield
+
+
+@pytest.mark.usefixtures("keyboard")
 def test_a_resize_is_heard_from_before_start_gui_reports_the_size():
     """
     `start-gui` carries the size, and SIGWINCH is ignored until a handler
@@ -245,3 +256,40 @@ def test_a_resize_is_heard_from_before_start_gui_reports_the_size():
     finally:
         signal.signal(signal.SIGWINCH, before)
     assert callable(held[0]), held
+
+
+@pytest.mark.usefixtures("keyboard")
+def test_the_terminal_is_asked_in_raw_mode(monkeypatch):
+    """
+    `start-gui` asks the terminal what it does. In cooked mode the
+    driver echoes the answers, and the person finds them in the shell
+    after a detach. Lillecarl/pyterm#1098.
+    """
+    raw = []
+    asked_in_raw = []
+
+    @contextlib.contextmanager
+    def raw_mode(fd):
+        raw.append(True)
+        try:
+            yield
+        finally:
+            raw.pop()
+
+    class Starting(PosixClient):
+        def __init__(self):
+            TerminalClient.__init__(self)
+            self.socket = FakeSocket()
+
+        def _start_gui(self, *_arguments):
+            asked_in_raw.append(bool(raw))
+            raise RuntimeError("enough")
+
+    monkeypatch.setattr("pymux.client.posix.raw_mode", raw_mode)
+    before = signal.getsignal(signal.SIGWINCH)
+    try:
+        with pytest.raises(RuntimeError, match="enough"):
+            Starting().attach()
+    finally:
+        signal.signal(signal.SIGWINCH, before)
+    assert asked_in_raw == [True]
