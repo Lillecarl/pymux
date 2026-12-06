@@ -60,6 +60,7 @@ from .dial import abort, dial, dial_beside, ssh_connection_of
 from .files import Relays
 from .plugin_messages import PluginAsks, plugin_answer
 from .program import HOLD_FOR_FRESH, RemoteProgram
+from .rows import server_label
 from .tree import MirrorTree
 from .tunnel import Tunnels
 
@@ -151,6 +152,24 @@ class Peers:
         self.returning_places: list[PeerPlaceRow] = []
         #: The ports here for loopback URLs of mirrored panes.
         self.tunnels = Tunnels(pymux)
+
+    def named(self, name: str) -> Peer:
+        """
+        The linked server a person names: by the address `connect` took,
+        or by the name a list shows when no other linked server has it.
+        """
+        peer = self.by_address.get(name)
+        if peer is not None:
+            return peer
+        labelled = [peer for peer in self.by_address.values() if server_label(peer) == name]
+        if len(labelled) == 1:
+            return labelled[0]
+        if labelled:
+            raise CommandException(
+                "%s names %s; give the address" % (name, ", ".join(sorted(peer.address for peer in labelled)))
+            )
+        known = sorted(self.by_address)
+        raise CommandException("no linked server %s%s" % (name, "; linked: %s" % (", ".join(known),) if known else ""))
 
     def reconnect(self) -> None:
         """

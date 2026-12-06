@@ -39,7 +39,7 @@ if TYPE_CHECKING:
     from ..core.window_tree import Window
     from .peer import Peer
 
-__all__ = ["forwarded"]
+__all__ = ["forwarded", "run_there"]
 
 #: How long the client waits for the tree to bring the pane a forwarded
 #: command left the owner's caller on. A tree follows a change within a
@@ -103,6 +103,33 @@ def forwarded(
     # What the command answers to and who ran it, now: the coroutine
     # runs later, when another command may be current.
     return _run(pymux, peer, text, targets, caller, caller_id, pymux.answer, this_client(pymux))
+
+
+def run_there(pymux: Pymux, command: str, arguments: list[str], name: str) -> Coroutine[Any, Any, None]:
+    """
+    The run of a command on the linked server `--server` names
+    (`CommandScope.SERVER`). That server runs it as its own, with no
+    caller pane: what it holds for every session is the same from any of
+    them. Lillecarl/pyterm#1100.
+    """
+    peer = pymux.peers.named(name)
+    text = shlex.join([command, *_without_server(arguments)])
+    return _run(pymux, peer, text, {}, None, None, pymux.answer, this_client(pymux))
+
+
+def _without_server(arguments: list[str]) -> list[str]:
+    """
+    The words of a command, less the `--server` that sent it to another
+    server. Options come before the first operand, so the first such word
+    is the option and a later one an operand: `run-job --server mac echo
+    --server` keeps its last word.
+    """
+    for index, word in enumerate(arguments):
+        if word == "--server":
+            return arguments[:index] + arguments[index + 2 :]
+        if word.startswith("--server="):
+            return arguments[:index] + arguments[index + 1 :]
+    return arguments
 
 
 def _resolve(pymux: Pymux, kind: Target, value: str) -> tuple[object, Session] | None:

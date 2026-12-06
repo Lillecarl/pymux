@@ -391,7 +391,8 @@ class CommandScope(StrEnum):
     TARGET = "target"
     #: What a server holds for every session: jobs, buffers, options,
     #: hooks, environment. Belongs to the server of the caller's pane;
-    #: runs here until Lillecarl/pyterm#1100 routes it there.
+    #: runs here until Lillecarl/pyterm#1100 routes it there. `--server`
+    #: runs it on the linked server it names.
     SERVER = "server"
 
 
@@ -490,6 +491,14 @@ def add_command(
         add_help=False,
     )
     parser.set_defaults(_handler=handler, _read_only=read_only, _scope=scope)
+    if scope is CommandScope.SERVER:
+        parser.add_argument(
+            "--server",
+            dest="_server",
+            metavar="<server>",
+            default="",
+            help="Run it on this linked server, by its address or the name a list shows.",
+        )
     return parser
 
 
@@ -728,6 +737,10 @@ def call_command_handler(command: str, pymux: Pymux, arguments: list[str], targe
         if targets:
             _take_targets(command, parser, namespace, targets)
             answer = namespace._handler(pymux, namespace)
+        elif namespace._scope is CommandScope.SERVER and namespace._server:
+            from pymux.mirror.forward import run_there
+
+            answer = run_there(pymux, command, arguments, namespace._server)
         elif namespace._scope is CommandScope.TARGET and pymux.peers.by_address:
             # A command on a session another server owns runs there.
             from pymux.mirror.forward import forwarded
