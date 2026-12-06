@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shlex
 import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Final
@@ -661,7 +662,16 @@ class ChooserView:
         if row is None:
             return None
         if row.server:
-            self.client_state.message = "Job %d runs on %s; open it there." % (row.id, row.label)
+            from pymux.mirror.rows import server_label
+
+            labelled = [peer for peer in self.pymux.peers.by_address.values() if server_label(peer) == row.label]
+            name = row.label if len(labelled) == 1 else row.server
+            self.client_state.message = "Job %d runs on %s: show-job --server %s %d" % (
+                row.id,
+                row.label,
+                shlex.quote(name),
+                row.id,
+            )
             return None
         return self.pymux.jobs.get(row.id)
 

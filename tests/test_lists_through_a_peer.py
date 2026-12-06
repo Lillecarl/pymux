@@ -66,7 +66,7 @@ async def test_the_job_chooser_here_lists_the_jobs_there(two_servers, on_the_mir
 
 
 async def test_enter_on_a_job_there_says_where_it_runs(two_servers):
-    "Opening a job of another server is not built yet: the person is told, and nothing here opens."
+    "Opening a job of another server is not built yet: the person is told what reads it, and nothing here opens."
     owner, peer, client = two_servers
     owner.jobs.submit("echo there", None)
     await linked(owner, peer, client, on_the_mirror=False)
@@ -77,7 +77,7 @@ async def test_enter_on_a_job_there_says_where_it_runs(two_servers):
         client.layout_manager.chooser.choose_pointed_job()
     (there,) = peer.peers.by_address.values()
     assert client.chooser is None
-    assert client.message == "Job 1 runs on %s; open it there." % (there.server,)
+    assert client.message == "Job 1 runs on %s: show-job --server %s 1" % (there.server, there.server)
 
 
 async def test_a_server_that_cannot_answer_says_so_in_the_chooser(two_servers, monkeypatch):
