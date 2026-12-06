@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from libpymux.protocol import Capability
 
-from pymux.commands import CommandException, CommandParser, add_command
+from pymux.commands import CommandException, CommandParser, CommandScope, add_command
 from pymux.commands.common import answer, find_pane, refuse_without_a_waiter
 from pymux.connection.files import why_it_sends_no_file
 from pymux.connection.uploads import receive_into
@@ -91,7 +91,7 @@ async def wait_for_files(files: Sender, upload: Upload, directory: Path, pymux: 
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, receive)
+    parser = add_command(subparsers, receive, scope=CommandScope.VIEW)
     parser.add_argument(
         "-d",
         dest="directory",
@@ -106,7 +106,7 @@ def register(subparsers: argparse._SubParsersAction[CommandParser]):
         help="A file on the person's machine. ~ is their home there, and so is a path that is not absolute.",
     )
 
-    parser = add_command(subparsers, list_person_files)
+    parser = add_command(subparsers, list_person_files, scope=CommandScope.VIEW)
     parser.add_argument(
         "directory",
         nargs="?",

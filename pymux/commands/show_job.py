@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandParser, Target, add_command, add_target
+from pymux.commands import CommandParser, CommandScope, Target, add_command, add_target
 from pymux.commands.common import answer
 from pymux.jobs.job import Job, decode
 from pymux.jobs.table import find_job
@@ -39,7 +39,7 @@ def _stream(job: Job, stream: str) -> str:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, show_job, name="show-job", read_only=True)
+    parser = add_command(subparsers, show_job, scope=CommandScope.SERVER, name="show-job", read_only=True)
     parser.add_argument(
         "-e",
         dest="e",

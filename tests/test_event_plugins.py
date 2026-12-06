@@ -190,7 +190,7 @@ async def test_a_plugin_runs_a_command_through_its_host(tmp_path, monkeypatch):
 RECORDS_AND_GREETS = (
     RECORDER
     + """
-from pymux.commands import add_command
+from pymux.commands import CommandScope, add_command
 from pymux.commands.common import answer
 
 
@@ -200,7 +200,7 @@ def installed_greeting(pymux, args):
 
 
 def register(subparsers):
-    add_command(subparsers, installed_greeting, read_only=True)
+    add_command(subparsers, installed_greeting, scope=CommandScope.PROCESS, read_only=True)
 """
 )
 

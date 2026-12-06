@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandParser, add_command
+from pymux.commands import CommandParser, CommandScope, add_command
 
 
 def confirm_before(pymux: Pymux, args: argparse.Namespace) -> None:
@@ -27,6 +27,6 @@ def confirm_before(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, confirm_before)
+    parser = add_command(subparsers, confirm_before, scope=CommandScope.VIEW)
     parser.add_argument("-p", dest="message", metavar="<message>", help="The question to ask.")
     parser.add_argument("command", metavar="<command>", help="The command to run when the answer is yes.")

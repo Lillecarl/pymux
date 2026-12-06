@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandException, CommandParser, add_command
+from pymux.commands import CommandException, CommandParser, CommandScope, add_command
 from pymux.commands.common import answer, is_agent, refuse_without_a_waiter
 from pymux.jobs.job import SESSION_TAG, Job, outcome_text, parse_env
 from pymux.tags import parse_tags
@@ -148,7 +148,7 @@ def report_outcome(pymux: Pymux, job: Job) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, run_job)
+    parser = add_command(subparsers, run_job, scope=CommandScope.SERVER)
     parser.add_argument(
         "-w",
         dest="w",

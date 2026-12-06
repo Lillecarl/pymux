@@ -9,7 +9,7 @@ if TYPE_CHECKING:
 
 from prompt_toolkit.data_structures import Size
 
-from pymux.commands import CommandException, CommandParser, Target, add_command, add_target
+from pymux.commands import CommandException, CommandParser, CommandScope, Target, add_command, add_target
 from pymux.commands.common import the_window
 from pymux.enums import WindowSize
 from pymux.layout.geometry import size_the_panes_of
@@ -102,7 +102,7 @@ def resize_window(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, resize_window, forwards=True)
+    parser = add_command(subparsers, resize_window, scope=CommandScope.TARGET)
     add_target(
         parser,
         "-t",

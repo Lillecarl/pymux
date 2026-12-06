@@ -9,7 +9,7 @@ if TYPE_CHECKING:
     from pymux.core.session import Session
 
 
-from pymux.commands import CommandException, CommandParser, Target, add_command, add_target
+from pymux.commands import CommandException, CommandParser, CommandScope, Target, add_command, add_target
 from pymux.commands.common import (
     add_format_arguments,
     add_tag_filter,
@@ -100,7 +100,7 @@ def list_windows(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, list_windows)
+    parser = add_command(subparsers, list_windows, scope=CommandScope.SERVER)
     parser.add_argument("-a", dest="a", action="store_true", help="Every window of every session.")
     add_target(parser, "-t", kind=Target.SESSION, dest="target_session", help="The session whose windows to list.")
     add_format_arguments(parser, "Print this format for every window.")

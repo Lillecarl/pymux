@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 
 from prompt_toolkit.data_structures import Size
 
-from pymux.commands import CommandException, CommandParser, Target, add_command, add_target
+from pymux.commands import CommandException, CommandParser, CommandScope, Target, add_command, add_target
 from pymux.commands.record_pane import seconds
 from pymux.connection.recorder import recorder_of, start_recorder
 from pymux.connection.recording import a_name
@@ -86,7 +86,7 @@ def cells(text: str) -> int:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, record_session)
+    parser = add_command(subparsers, record_session, scope=CommandScope.SERVER)
     add_target(parser, "-t", kind=Target.SESSION, dest="target_session", help="The session to record.")
     parser.add_argument("-x", dest="width", type=cells, metavar="<columns>", help="The width, with -y.")
     parser.add_argument("-y", dest="height", type=cells, metavar="<rows>", help="The height, with -x.")

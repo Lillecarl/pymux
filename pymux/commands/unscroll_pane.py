@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 from typing import TYPE_CHECKING
 
-from pymux.commands import CommandException, CommandParser, Target, add_command, add_target
+from pymux.commands import CommandException, CommandParser, CommandScope, Target, add_command, add_target
 from pymux.commands.common import find_pane, terminal_of
 
 if TYPE_CHECKING:
@@ -27,5 +27,5 @@ def unscroll_pane(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, unscroll_pane)
+    parser = add_command(subparsers, unscroll_pane, scope=CommandScope.VIEW)
     add_target(parser, "-t", kind=Target.PANE, dest="target_pane", help="The pane to unscroll.")

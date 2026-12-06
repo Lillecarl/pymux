@@ -41,6 +41,7 @@ from session import create_session, over_connection
 
 from pymux.commands import (
     CommandException,
+    CommandScope,
     add_command,
     call_command_handler,
     handle_command,
@@ -96,12 +97,12 @@ def commands_of_this_file():
 
     _parser, subparsers = parser_tree()
 
-    waits = add_command(subparsers, _waits, name="test-waits")
+    waits = add_command(subparsers, _waits, scope=CommandScope.PROCESS, name="test-waits")
 
-    at_once = add_command(subparsers, _at_once, name="test-at-once")
+    at_once = add_command(subparsers, _at_once, scope=CommandScope.PROCESS, name="test-at-once")
     at_once.add_argument("mark")
 
-    add_command(subparsers, _fails_late, name="test-fails-late")
+    add_command(subparsers, _fails_late, scope=CommandScope.PROCESS, name="test-fails-late")
 
     try:
         yield

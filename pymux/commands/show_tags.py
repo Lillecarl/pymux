@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandParser, add_command
+from pymux.commands import CommandParser, CommandScope, add_command
 from pymux.commands.common import answer
 from pymux.commands.set_tag import add_scope_arguments, tags_of
 
@@ -24,5 +24,5 @@ def show_tags(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, show_tags, read_only=True)
+    parser = add_command(subparsers, show_tags, scope=CommandScope.SERVER, read_only=True)
     add_scope_arguments(parser)

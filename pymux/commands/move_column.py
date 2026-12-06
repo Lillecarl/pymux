@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandException, CommandParser, add_command
+from pymux.commands import CommandException, CommandParser, CommandScope, add_command
 from pymux.commands.common import the_window
 from pymux.enums import Woke
 
@@ -52,7 +52,7 @@ def move_column(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, move_column, forwards=True)
+    parser = add_command(subparsers, move_column, scope=CommandScope.TARGET)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("-L", dest="L", action="store_true", help="Move the column one place to the left.")
     group.add_argument("-R", dest="R", action="store_true", help="Move the column one place to the right.")

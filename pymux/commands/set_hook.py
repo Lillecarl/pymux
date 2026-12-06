@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandException, CommandParser, add_command
+from pymux.commands import CommandException, CommandParser, CommandScope, add_command
 from pymux.options.options import a_file_speaks
 
 
@@ -49,7 +49,7 @@ def set_hook(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, set_hook)
+    parser = add_command(subparsers, set_hook, scope=CommandScope.SERVER)
     parser.add_argument(
         "-g",
         dest="g",

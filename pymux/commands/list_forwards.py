@@ -11,7 +11,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandParser, add_command
+from pymux.commands import CommandParser, CommandScope, add_command
 from pymux.commands.common import show_listing
 
 #: What a client with nothing forwarded says, so that the listing never
@@ -105,4 +105,4 @@ def _duration(seconds: float) -> str:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    add_command(subparsers, list_forwards, aliases=("lsf",))
+    add_command(subparsers, list_forwards, scope=CommandScope.PROCESS, aliases=("lsf",))

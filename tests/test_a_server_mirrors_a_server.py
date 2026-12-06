@@ -48,7 +48,7 @@ from test_ssh_client import create_ssh_server
 from pymux.answer import Answer, current_answer
 from pymux.client import reconnect as reconnect_module
 from pymux.client import relink
-from pymux.commands import Target, add_command, add_target, handle_command, parser_tree
+from pymux.commands import CommandScope, Target, add_command, add_target, handle_command, parser_tree
 from pymux.commands.set_option import find_option
 from pymux.connection import server as server_module
 from pymux.core import kitty_transfers
@@ -965,13 +965,24 @@ async def test_move_window_takes_a_mirrored_sessions_name_here(two_servers):
     await until(lambda: len(other.arrangement.windows) == before + 1, "the window moves into the other session")
 
 
+def test_every_command_says_where_it_runs():
+    "Routing reads the scope and nothing else, so a command without one has no route. Lillecarl/pyterm#1100."
+    _parser, subparsers = parser_tree()
+    unsaid = sorted(
+        name for name, parser in subparsers.choices.items() if type(parser.get_default("_scope")) is not CommandScope
+    )
+    assert unsaid == []
+
+
 async def test_a_client_never_goes_to_the_owner(two_servers):
     "The owner has no name for a client of this server, so the command is refused, not sent as typed."
     owner, peer, client = two_servers
     await shown_here(owner, peer, client)
     ran = []
     _parser, subparsers = parser_tree()
-    parser = add_command(subparsers, lambda pymux, args: ran.append(pymux), name="test-names-a-client", forwards=True)
+    parser = add_command(
+        subparsers, lambda pymux, args: ran.append(pymux), scope=CommandScope.TARGET, name="test-names-a-client"
+    )
     add_target(parser, "-c", kind=Target.CLIENT, dest="target_client")
     try:
         assert run_as(peer, client, "test-names-a-client -c here") is None

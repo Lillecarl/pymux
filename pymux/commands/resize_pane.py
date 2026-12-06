@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandException, CommandParser, Target, add_command, add_target
+from pymux.commands import CommandException, CommandParser, CommandScope, Target, add_command, add_target
 from pymux.commands.common import the_pane
 from pymux.layout.geometry import change_pane_size
 
@@ -37,7 +37,7 @@ def resize_pane(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, resize_pane, forwards=True)
+    parser = add_command(subparsers, resize_pane, scope=CommandScope.TARGET)
     add_target(parser, "-t", kind=Target.PANE, dest="target_pane", help="The pane to resize.")
     parser.add_argument("-L", dest="left", metavar="<left>", help="That many columns narrower.")
     parser.add_argument("-U", dest="up", metavar="<up>", help="That many rows shorter.")

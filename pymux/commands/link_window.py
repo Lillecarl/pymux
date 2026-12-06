@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandException, CommandParser, Role, Target, add_command, add_target
+from pymux.commands import CommandException, CommandParser, CommandScope, Role, Target, add_command, add_target
 from pymux.commands.common import find_window, session_part
 from pymux.ids import WindowId, WindowIndex
 
@@ -78,7 +78,7 @@ def link_window(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, link_window, forwards=True)
+    parser = add_command(subparsers, link_window, scope=CommandScope.TARGET)
     add_target(
         parser,
         "-s",

@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandParser, add_command
+from pymux.commands import CommandParser, CommandScope, add_command
 
 
 def refresh_client(pymux: Pymux, args: argparse.Namespace) -> None:
@@ -27,4 +27,4 @@ def refresh_client(pymux: Pymux, args: argparse.Namespace) -> None:
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
     # A client that only watches may redraw its own terminal: it
     # touches nobody else's.
-    add_command(subparsers, refresh_client, aliases=("redraw",), read_only=True)
+    add_command(subparsers, refresh_client, scope=CommandScope.VIEW, aliases=("redraw",), read_only=True)

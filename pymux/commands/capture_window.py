@@ -7,7 +7,7 @@ import anyio
 from pyte.screen import Screen
 
 from pymux import screenshot
-from pymux.commands import CommandException, CommandParser, Target, add_command, add_target
+from pymux.commands import CommandException, CommandParser, CommandScope, Target, add_command, add_target
 from pymux.commands.common import the_window
 from pymux.commands.pictures import (
     FRAME_WAIT,
@@ -101,7 +101,7 @@ async def _png(pymux: Pymux, window: Window, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, capture_window)
+    parser = add_command(subparsers, capture_window, scope=CommandScope.VIEW)
     parser.add_argument("-p", dest="p", action="store_true", help="Print to the output of the command line.")
     add_output_argument(parser)
     add_picture_arguments(parser, "window")

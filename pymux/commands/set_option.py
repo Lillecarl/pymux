@@ -9,7 +9,7 @@ if TYPE_CHECKING:
     from pymux.options.options import Holder
 
 
-from pymux.commands import CommandException, CommandParser, Target, add_command, add_target
+from pymux.commands import CommandException, CommandParser, CommandScope, Target, add_command, add_target
 from pymux.commands.common import answer, find_window, option_as_written, session_of_target
 from pymux.options import user_options
 from pymux.options.options import FieldOption, Option, Scope, SetOptionError, a_file_speaks
@@ -262,7 +262,7 @@ def add_append_argument(parser: argparse.ArgumentParser) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, set_option)
+    parser = add_command(subparsers, set_option, scope=CommandScope.SERVER)
     parser.add_argument(
         "-g",
         dest="g",

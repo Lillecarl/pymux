@@ -12,6 +12,7 @@ from prompt_toolkit.application.current import set_app
 from pymux.commands import (
     CommandException,
     CommandParser,
+    CommandScope,
     Target,
     add_command,
     add_target,
@@ -74,7 +75,7 @@ def switch_client(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, switch_client, read_only=True)
+    parser = add_command(subparsers, switch_client, scope=CommandScope.VIEW, read_only=True)
     add_target(
         parser, "-t", kind=Target.SESSION, dest="target_session", help="The session, or a window of it, to switch to."
     )

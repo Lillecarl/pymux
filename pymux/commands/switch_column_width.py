@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandException, CommandParser, add_command
+from pymux.commands import CommandException, CommandParser, CommandScope, add_command
 from pymux.commands.common import the_window
 from pymux.enums import Woke
 
@@ -41,5 +41,5 @@ def switch_column_width(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, switch_column_width, forwards=True)
+    parser = add_command(subparsers, switch_column_width, scope=CommandScope.TARGET)
     parser.add_argument("-p", dest="p", action="store_true", help="The previous width instead.")

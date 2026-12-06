@@ -11,6 +11,7 @@ if TYPE_CHECKING:
 from pymux.commands import (
     CommandException,
     CommandParser,
+    CommandScope,
     Target,
     add_command,
     add_target,
@@ -110,7 +111,7 @@ def detach_client(pymux: Pymux, args: argparse.Namespace) -> None:
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
     # A client that only watches has to be able to leave, or the one
     # key it needs is the one it cannot press. Lillecarl/pyterm#469.
-    parser = add_command(subparsers, detach_client, read_only=True)
+    parser = add_command(subparsers, detach_client, scope=CommandScope.VIEW, read_only=True)
     parser.add_argument("-a", dest="all_but_this_one", action="store_true", help="Every client but this one.")
     add_target(parser, "-s", kind=Target.SESSION, dest="target_session", help="Every client watching this session.")
     add_target(

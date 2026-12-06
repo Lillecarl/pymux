@@ -14,6 +14,7 @@ from run_commands import over_socket
 
 from pymux.commands import (
     CommandParser,
+    CommandScope,
     Role,
     Target,
     add_command,
@@ -62,7 +63,9 @@ def test_every_kind_of_target_completes():
 def test_a_target_spelled_with_a_plain_argument_fails_the_tree():
     "It would complete as nothing and reach another server as typed. Lillecarl/pyterm#965."
     subparsers = CommandParser(add_help=False).add_subparsers(parser_class=CommandParser)
-    parser = add_command(subparsers, test_a_target_spelled_with_a_plain_argument_fails_the_tree, name="moves")
+    parser = add_command(
+        subparsers, test_a_target_spelled_with_a_plain_argument_fails_the_tree, scope=CommandScope.TARGET, name="moves"
+    )
     add_target(parser, "-s", kind=Target.WINDOW, role=Role.SRC)
     parser.add_argument("-S", "--session", dest="session", metavar="<target-session>")
 

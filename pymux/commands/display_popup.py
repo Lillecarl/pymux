@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandParser, add_command
+from pymux.commands import CommandParser, CommandScope, add_command
 from pymux.commands.common import add_pane_command_argument
 from pymux.pane_command import pane_command
 
@@ -33,7 +33,7 @@ def display_popup(pymux: Pymux, args: argparse.Namespace):
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, display_popup)
+    parser = add_command(subparsers, display_popup, scope=CommandScope.VIEW)
     parser.add_argument(
         "-E", dest="E", action="store_true", help="Accepted for tmux. The overlay always closes when its program ends."
     )

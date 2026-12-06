@@ -11,6 +11,7 @@ from pymux.client.uploads import LOCAL_CLIENT_OPTIONS
 from pymux.commands import (
     CommandException,
     CommandParser,
+    CommandScope,
     Target,
     add_command,
     add_target,
@@ -85,7 +86,7 @@ def set_client_option(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, set_client_option, read_only=True)
+    parser = add_command(subparsers, set_client_option, scope=CommandScope.VIEW, read_only=True)
     add_target(
         parser,
         "-t",

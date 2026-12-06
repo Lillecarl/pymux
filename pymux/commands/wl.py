@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     from pymux.wayland.wayland import Launch
 
 
-from pymux.commands import CommandException, CommandParser, Target, add_command, add_target
+from pymux.commands import CommandException, CommandParser, CommandScope, Target, add_command, add_target
 from pymux.commands.common import answer, the_pane
 
 
@@ -65,7 +65,7 @@ async def _opened_or_exited(launch: Launch) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, wl)
+    parser = add_command(subparsers, wl, scope=CommandScope.PROCESS)
     add_target(parser, "-t", kind=Target.PANE, dest="target_pane", help="The pane the window takes.")
     parser.add_argument(
         "program",

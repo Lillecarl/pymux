@@ -10,7 +10,7 @@ if TYPE_CHECKING:
 
 from libpymux.protocol import Field, Message, Packet
 
-from pymux.commands import CommandException, CommandParser, add_command
+from pymux.commands import CommandException, CommandParser, CommandScope, add_command
 from pymux.commands.forward_port import answered, mirrored_from, peer_named
 from pymux.core.forwarding import BadForward, Direction, parse_listen
 
@@ -59,7 +59,7 @@ def unforward_port(pymux: Pymux, args: argparse.Namespace) -> Awaitable[None] | 
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, unforward_port)
+    parser = add_command(subparsers, unforward_port, scope=CommandScope.VIEW)
     parser.add_argument(
         "-L",
         dest="local",

@@ -8,7 +8,7 @@ if TYPE_CHECKING:
 
 
 from pymux import grammar
-from pymux.commands import CommandException, CommandParser, add_command, read_commands
+from pymux.commands import CommandException, CommandParser, CommandScope, add_command, read_commands
 from pymux.options.options import a_file_speaks
 
 
@@ -61,7 +61,7 @@ def bind_key(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, bind_key)
+    parser = add_command(subparsers, bind_key, scope=CommandScope.PROCESS)
     table = parser.add_mutually_exclusive_group()
     table.add_argument("-n", dest="n", action="store_true", help="Bind without the prefix.")
     table.add_argument(

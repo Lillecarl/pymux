@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from libpymux.protocol import Field, Packet, PageAction
 
-from pymux.commands import CommandException, CommandParser, Target, add_command, add_target
+from pymux.commands import CommandException, CommandParser, CommandScope, Target, add_command, add_target
 from pymux.commands.common import clients_named
 
 if TYPE_CHECKING:
@@ -38,7 +38,7 @@ def web_page(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, web_page)
+    parser = add_command(subparsers, web_page, scope=CommandScope.PROCESS)
     add_target(
         parser,
         "-t",

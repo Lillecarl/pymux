@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandException, CommandParser, add_command
+from pymux.commands import CommandException, CommandParser, CommandScope, add_command
 
 
 def display_menu(pymux: Pymux, args: argparse.Namespace) -> None:
@@ -43,7 +43,7 @@ def display_menu(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, display_menu)
+    parser = add_command(subparsers, display_menu, scope=CommandScope.VIEW)
     parser.add_argument("-T", dest="T", metavar="<title>", help="The name on the title bar.")
     parser.add_argument(
         "-x",

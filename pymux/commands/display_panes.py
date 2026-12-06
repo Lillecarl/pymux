@@ -9,7 +9,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandParser, add_command
+from pymux.commands import CommandParser, CommandScope, add_command
 
 
 def display_panes(pymux: Pymux, args: argparse.Namespace) -> None:
@@ -32,7 +32,7 @@ async def _take_down(pymux: Pymux, shown: object, seconds: float) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, display_panes)
+    parser = add_command(subparsers, display_panes, scope=CommandScope.VIEW)
     parser.add_argument(
         "-d",
         dest="d",

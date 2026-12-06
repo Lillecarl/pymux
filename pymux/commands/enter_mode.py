@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandException, CommandParser, add_command
+from pymux.commands import CommandException, CommandParser, CommandScope, add_command
 
 
 def enter_mode(pymux: Pymux, args: argparse.Namespace) -> None:
@@ -27,5 +27,5 @@ def enter_mode(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, enter_mode)
+    parser = add_command(subparsers, enter_mode, scope=CommandScope.VIEW)
     parser.add_argument("table", metavar="<key-table>", help="The mode to enter.")

@@ -16,7 +16,7 @@ from test_a_session_on_a_pyte_screen import attached, pymux, shows  # noqa: F401
 
 from pymux import commands, plugins
 from pymux.answer import Answer
-from pymux.commands import CommandParser, add_command, add_commands_to, handle_command
+from pymux.commands import CommandParser, CommandScope, add_command, add_commands_to, handle_command
 from pymux.plugin_api import Host
 from pymux.plugins.count_panes import count_panes
 
@@ -73,7 +73,7 @@ async def test_list_commands_names_the_plugin():
 
 #: A plugin as a person writes one, in their own configuration.
 GREET = '''
-from pymux.commands import add_command
+from pymux.commands import CommandScope, add_command
 from pymux.commands.common import answer
 
 
@@ -83,20 +83,20 @@ def greet_from_home(pymux, args):
 
 
 def register(subparsers):
-    add_command(subparsers, greet_from_home)
+    add_command(subparsers, greet_from_home, scope=CommandScope.PROCESS)
 '''
 
 #: Two plugins that must not take the others down with them.
 BROKEN = "raise RuntimeError('this plugin is broken')\n"
-CLASHING = GREET.replace(
-    "add_command(subparsers, greet_from_home)", 'add_command(subparsers, greet_from_home, name="kill-server")'
-)
+CLASHING = GREET.replace("scope=CommandScope.PROCESS)", 'scope=CommandScope.PROCESS, name="kill-server")')
+#: A plugin whose command does not say where it runs.
+UNSCOPED = GREET.replace(", scope=CommandScope.PROCESS", "")
 
 
 #: A target spelled the tmux way with a plain argument, and a command
 #: mounted before it: both go.
 UNDECLARED = '''
-from pymux.commands import add_command
+from pymux.commands import CommandScope, add_command
 
 
 def mounted_first(pymux, args):
@@ -108,8 +108,8 @@ def untargeted(pymux, args):
 
 
 def register(subparsers):
-    add_command(subparsers, mounted_first)
-    add_command(subparsers, untargeted).add_argument("-t", metavar="<target-pane>")
+    add_command(subparsers, mounted_first, scope=CommandScope.TARGET)
+    add_command(subparsers, untargeted, scope=CommandScope.TARGET).add_argument("-t", metavar="<target-pane>")
 '''
 
 
@@ -135,7 +135,9 @@ async def test_a_plugin_in_the_configuration_directory_runs(tmp_path, monkeypatc
 
 
 def test_a_broken_plugin_is_left_out_and_the_rest_load(tmp_path, caplog):
-    environ = _home(tmp_path, a_broken=BROKEN, b_clashing=CLASHING, c_greet=GREET, d_undeclared=UNDECLARED)
+    environ = _home(
+        tmp_path, a_broken=BROKEN, b_clashing=CLASHING, c_greet=GREET, d_undeclared=UNDECLARED, e_unscoped=UNSCOPED
+    )
     subparsers = CommandParser(add_help=False).add_subparsers(parser_class=CommandParser)
     for name in commands.MODULES:
         import_module("pymux.commands." + name).register(subparsers)
@@ -143,7 +145,7 @@ def test_a_broken_plugin_is_left_out_and_the_rest_load(tmp_path, caplog):
     plugins.register(subparsers, environ)
 
     refused = {record.args[0] for record in caplog.records if "failed to load" in record.msg}
-    assert refused == {"a_broken", "b_clashing", "d_undeclared"}
+    assert refused == {"a_broken", "b_clashing", "d_undeclared", "e_unscoped"}
     assert not {"mounted-first", "untargeted"} & set(subparsers.choices)
     assert not {"mounted-first", "untargeted"} & {action.dest for action in subparsers._choices_actions}
     assert subparsers.choices["kill-server"].get_default("_handler").__module__ == "pymux.commands.kill_server"
@@ -156,4 +158,4 @@ def test_a_plugin_cannot_take_the_name_of_a_command():
     add_commands_to(subparsers)
 
     with pytest.raises(ValueError, match="kill-server"):
-        add_command(subparsers, count_panes, name="kill-server")
+        add_command(subparsers, count_panes, scope=CommandScope.SERVER, name="kill-server")

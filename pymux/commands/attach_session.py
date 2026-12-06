@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandParser, Target, add_command, add_target, not_past_this_client
+from pymux.commands import CommandParser, CommandScope, Target, add_command, add_target, not_past_this_client
 from pymux.commands.sessions import move_this_client
 
 
@@ -51,7 +51,7 @@ def attach_session(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, attach_session, read_only=True)
+    parser = add_command(subparsers, attach_session, scope=CommandScope.VIEW, read_only=True)
     add_target(parser, "-t", kind=Target.SESSION, dest="target_session", help="The session to attach to.")
     parser.add_argument("-d", dest="d", action="store_true", help="Detach the other clients of that session.")
     parser.add_argument(

@@ -8,7 +8,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandException, CommandParser, add_command
+from pymux.commands import CommandException, CommandParser, CommandScope, add_command
 from pymux.commands.common import answer
 from pymux.query import QueryError, ask, is_read_only_query
 
@@ -165,7 +165,7 @@ def _table(columns: list[str], rows: list[tuple[Any, ...]]) -> str:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, sql, name="sql", read_only=True)
+    parser = add_command(subparsers, sql, scope=CommandScope.SERVER, name="sql", read_only=True)
     parser.add_argument(
         "--save",
         metavar="<name>",

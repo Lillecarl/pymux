@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     from pymux.core.window_tree import Window
 
 
-from pymux.commands import CommandParser, add_command
+from pymux.commands import CommandParser, CommandScope, add_command
 from pymux.commands.common import answer
 
 
@@ -140,4 +140,4 @@ def info(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    add_command(subparsers, info, read_only=True)
+    add_command(subparsers, info, scope=CommandScope.PROCESS, read_only=True)

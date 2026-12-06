@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandException, CommandParser, add_command
+from pymux.commands import CommandException, CommandParser, CommandScope, add_command
 from pymux.commands.common import find_pane, send_key
 from pymux.keys.key_spelling import event_however_it_is_written
 
@@ -32,5 +32,5 @@ def send_prefix(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, send_prefix)
+    parser = add_command(subparsers, send_prefix, scope=CommandScope.VIEW)
     parser.add_argument("-2", dest="second", action="store_true", help="Send `prefix2` in place of `prefix`.")

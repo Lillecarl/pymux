@@ -8,7 +8,7 @@ if TYPE_CHECKING:
 
 
 from pymux import introspect
-from pymux.commands import CommandException, CommandParser, add_command
+from pymux.commands import CommandException, CommandParser, CommandScope, add_command
 
 
 def profile(pymux: Pymux, args: argparse.Namespace) -> None:
@@ -35,5 +35,5 @@ def profile(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, profile)
+    parser = add_command(subparsers, profile, scope=CommandScope.PROCESS)
     parser.add_argument("seconds", nargs="?", metavar="<seconds>", help="How long to watch, in seconds.")

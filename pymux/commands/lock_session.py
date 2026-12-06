@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandParser, add_command
+from pymux.commands import CommandParser, CommandScope, add_command
 from pymux.commands.lock import lock
 
 
@@ -25,4 +25,4 @@ def lock_session(pymux: Pymux, args: argparse.Namespace):
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    add_command(subparsers, lock_session)
+    add_command(subparsers, lock_session, scope=CommandScope.SERVER)

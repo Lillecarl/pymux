@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandException, CommandParser, add_command
+from pymux.commands import CommandException, CommandParser, CommandScope, add_command
 from pymux.commands.common import answer, find_pane
 from pymux.wayland.browsers import BrowserRefused
 
@@ -71,10 +71,10 @@ async def _hold(pymux: Pymux, launch_id: str, ended: anyio.Event) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, launch_browser)
+    parser = add_command(subparsers, launch_browser, scope=CommandScope.VIEW)
     parser.add_argument("-c", dest="c", metavar="<launch>", help="The answer to the question about a launch.")
     parser.add_argument("arguments", nargs=argparse.REMAINDER, metavar="<argument>", help="What to pass the browser.")
 
-    parser = add_command(subparsers, hold_browser)
+    parser = add_command(subparsers, hold_browser, scope=CommandScope.VIEW)
     parser.add_argument("-s", dest="stop", action="store_true", help="Stop the browser now instead.")
     parser.add_argument("launch", metavar="<launch>")

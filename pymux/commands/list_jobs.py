@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandParser, add_command
+from pymux.commands import CommandParser, CommandScope, add_command
 from pymux.commands.common import add_tag_filter, answer
 from pymux.jobs.job import describe
 from pymux.tags import carries, parse_tag
@@ -35,5 +35,5 @@ def list_jobs(pymux: Pymux, args: argparse.Namespace):
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, list_jobs, name="list-jobs", read_only=True)
+    parser = add_command(subparsers, list_jobs, scope=CommandScope.SERVER, name="list-jobs", read_only=True)
     add_tag_filter(parser, "jobs")

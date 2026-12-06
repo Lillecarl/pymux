@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandException, CommandParser, Target, add_command, add_target
+from pymux.commands import CommandException, CommandParser, CommandScope, Target, add_command, add_target
 from pymux.commands.common import answer, is_agent, refuse_without_a_waiter
 from pymux.jobs.table import find_job
 
@@ -49,7 +49,7 @@ def tail_job(pymux: Pymux, args: argparse.Namespace):
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, tail_job, name="tail")
+    parser = add_command(subparsers, tail_job, scope=CommandScope.SERVER, name="tail")
     add_target(parser, "job", kind=Target.JOB, type=int, nargs="?", help="The id `run-job` answered with.")
     parser.add_argument(
         "--tag",

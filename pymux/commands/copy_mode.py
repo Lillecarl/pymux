@@ -9,7 +9,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandException, CommandParser, add_command
+from pymux.commands import CommandException, CommandParser, CommandScope, add_command
 
 
 def copy_mode(pymux: Pymux, args: argparse.Namespace) -> None:
@@ -46,7 +46,7 @@ def register(subparsers: argparse._SubParsersAction[CommandParser]):
     # reach them, so that person can scroll and leave. tmux marks the
     # command and then drops every key of such a client, so a read-only
     # tmux client that enters is stuck. Lillecarl/pyterm#472.
-    parser = add_command(subparsers, copy_mode, read_only=True)
+    parser = add_command(subparsers, copy_mode, scope=CommandScope.VIEW, read_only=True)
     parser.add_argument("-u", dest="u", action="store_true", help="Accepted for tmux. Pymux does not page up yet.")
     parser.add_argument(
         "-e", dest="e", action="store_true", help="Accepted for tmux: the wheel down leaves copy mode at the bottom."

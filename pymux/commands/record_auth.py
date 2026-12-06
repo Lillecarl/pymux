@@ -5,7 +5,7 @@ import os
 from typing import TYPE_CHECKING
 
 from pymux.asciinema import UploadError, connect_url
-from pymux.commands import CommandException, CommandParser, add_command
+from pymux.commands import CommandException, CommandParser, CommandScope, add_command
 
 if TYPE_CHECKING:
     from pymux.core.main import Pymux
@@ -31,4 +31,4 @@ def record_auth(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    add_command(subparsers, record_auth)
+    add_command(subparsers, record_auth, scope=CommandScope.PROCESS)

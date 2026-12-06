@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandParser, add_command
+from pymux.commands import CommandParser, CommandScope, add_command
 from pymux.enums import Woke
 
 
@@ -22,5 +22,5 @@ def break_pane(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, break_pane, forwards=True)
+    parser = add_command(subparsers, break_pane, scope=CommandScope.TARGET)
     parser.add_argument("-d", dest="d", action="store_true", help="Leave the new window unfocused.")

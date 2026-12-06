@@ -5,7 +5,7 @@ import os
 from typing import TYPE_CHECKING
 
 from pymux.client.defaults import is_ssh_url
-from pymux.commands import CommandException, CommandParser, add_command
+from pymux.commands import CommandException, CommandParser, CommandScope, add_command
 
 if TYPE_CHECKING:
     from pymux.core.main import Pymux
@@ -46,5 +46,5 @@ def _refuse_a_machine_named_as_a_path(address: str) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, connect)
+    parser = add_command(subparsers, connect, scope=CommandScope.PROCESS)
     parser.add_argument("address", metavar="<address>", help="The other server's socket path, or ssh://.")

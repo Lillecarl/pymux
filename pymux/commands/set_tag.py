@@ -8,7 +8,7 @@ if TYPE_CHECKING:
     from pymux.tags import Tags
 
 
-from pymux.commands import CommandException, CommandParser, add_command
+from pymux.commands import CommandException, CommandParser, CommandScope, add_command
 from pymux.commands.common import session_of_target, the_pane, the_window
 from pymux.jobs.job import JobId
 from pymux.tags import parse_tag
@@ -70,7 +70,7 @@ def set_tag(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, set_tag)
+    parser = add_command(subparsers, set_tag, scope=CommandScope.SERVER)
     add_scope_arguments(parser)
     parser.add_argument("-u", dest="u", action="store_true", help="Take the keys off instead.")
     parser.add_argument("words", metavar="<key[=value]>", nargs="+")

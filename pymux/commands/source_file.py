@@ -10,7 +10,7 @@ if TYPE_CHECKING:
 
 
 from pymux import grammar
-from pymux.commands import CommandException, CommandParser, _run_in_order, add_command, read_commands
+from pymux.commands import CommandException, CommandParser, CommandScope, _run_in_order, add_command, read_commands
 
 #: One command of a file, with where it is: the file and its line.
 Located = tuple[str, int, list[str]]
@@ -91,6 +91,6 @@ async def _then_the_rest(pymux: Pymux, where: str, answer: Awaitable[Any], rest:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, source_file)
+    parser = add_command(subparsers, source_file, scope=CommandScope.PROCESS)
     parser.add_argument("-q", dest="quiet", action="store_true", help="No error for a file that is not there.")
     parser.add_argument("filenames", metavar="<filename>", nargs="+", help="The configuration files to read.")

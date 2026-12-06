@@ -8,7 +8,7 @@ if TYPE_CHECKING:
     from pymux.keys.key_bindings import CustomBinding
 
 
-from pymux.commands import CommandParser, add_command
+from pymux.commands import CommandParser, CommandScope, add_command
 from pymux.commands.common import show_listing
 from pymux.grammar import print_arguments
 
@@ -53,7 +53,7 @@ def list_keys(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, list_keys)
+    parser = add_command(subparsers, list_keys, scope=CommandScope.PROCESS)
     parser.add_argument("-T", dest="table", metavar="<key-table>", help="List only this key table.")
     parser.add_argument("-N", dest="N", action="store_true", help="The keys with a note, and the note.")
     parser.add_argument("-a", dest="a", action="store_true", help="With -N, the keys without a note too.")

@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandParser, Role, Target, add_command, add_target
+from pymux.commands import CommandParser, CommandScope, Role, Target, add_command, add_target
 from pymux.commands.common import follow, the_pane, the_window
 
 
@@ -52,4 +52,4 @@ def add_arguments(parser: argparse.ArgumentParser):
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    add_arguments(add_command(subparsers, move_pane, forwards=True))
+    add_arguments(add_command(subparsers, move_pane, scope=CommandScope.TARGET))

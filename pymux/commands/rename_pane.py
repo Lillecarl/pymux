@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandException, CommandParser, Target, add_command, add_target
+from pymux.commands import CommandException, CommandParser, CommandScope, Target, add_command, add_target
 from pymux.commands.common import find_pane
 
 
@@ -25,6 +25,6 @@ def rename_pane(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, rename_pane, forwards=True)
+    parser = add_command(subparsers, rename_pane, scope=CommandScope.TARGET)
     add_target(parser, "-t", kind=Target.PANE, dest="target_pane", help="The pane to rename.")
     parser.add_argument("name", metavar="<name>", help="The new name of the pane.")

@@ -10,7 +10,7 @@ if TYPE_CHECKING:
 from pyte.html import CSS, theme_css
 from pyte.osc import ColorOverrides
 
-from pymux.commands import CommandParser, Target, add_command, add_target
+from pymux.commands import CommandParser, CommandScope, Target, add_command, add_target
 from pymux.commands.common import show_listing, terminal_of, the_pane
 
 
@@ -45,7 +45,7 @@ def show_html_stylesheet(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, show_html_stylesheet)
+    parser = add_command(subparsers, show_html_stylesheet, scope=CommandScope.PROCESS)
     add_target(
         parser,
         "-t",

@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "CommandException",
+    "CommandScope",
     "Role",
     "Target",
     "add_command",
@@ -372,6 +373,28 @@ class Target(StrEnum):
         return self not in (Target.CLIENT, Target.JOB)
 
 
+class CommandScope(StrEnum):
+    """
+    Where a command runs, when the caller is on a session another server
+    owns (`connect`). Every command says it; routing reads nothing else.
+    Lillecarl/pyterm#1100.
+    """
+
+    #: What one client is shown: its screen, its modes, the keys it types
+    #: into a pane, its machine. Runs where the client is.
+    VIEW = "view"
+    #: This server, whatever session the caller is on: its life, its
+    #: links, its keys and configuration, its machine. Runs here.
+    PROCESS = "process"
+    #: The session, window or pane its targets name. Runs on the server
+    #: that owns that session, with each target in the owner's ids.
+    TARGET = "target"
+    #: What a server holds for every session: jobs, buffers, options,
+    #: hooks, environment. Belongs to the server of the caller's pane;
+    #: runs here until Lillecarl/pyterm#1100 routes it there.
+    SERVER = "server"
+
+
 class Role(StrEnum):
     "Which end of a command a target is: the first word of tmux's metavar."
 
@@ -428,10 +451,10 @@ def add_command(
     subparsers: argparse._SubParsersAction[CommandParser],
     handler: Callable[..., Any],
     *,
+    scope: CommandScope,
     name: str | None = None,
     aliases: tuple[str, ...] | list[str] = (),
     read_only: bool = False,
-    forwards: bool = False,
 ):
     """
     The parser of one command: named after its handler, described by
@@ -444,14 +467,11 @@ def add_command(
     types into somebody else's session. tmux marks five and no more.
     Lillecarl/pyterm#469.
 
-    `forwards` marks a command that changes or reads a session's
-    windows and panes. It runs on the server that owns the session it
-    acts on: on a session another server owns (`connect`), that server
-    runs it, with each target `add_target` declared named in the
-    owner's ids. A command with no target acts where its caller is.
-    **No, the default, runs here whatever the session**: a command
-    about this server, or about what one client looks at.
-    Lillecarl/pyterm#761.
+    `scope` says where the command runs (`CommandScope`), and has no default:
+    a default is a guess nobody made, and "here" was the guess that
+    left jobs, buffers and options out of every link. A `TARGET`
+    command with no target acts where its caller is.
+    Lillecarl/pyterm#761, Lillecarl/pyterm#1100.
     """
     if name is None:
         name = handler.__name__.replace("_", "-")
@@ -469,7 +489,7 @@ def add_command(
         # the shell come from this tree, not from a `-h`.
         add_help=False,
     )
-    parser.set_defaults(_handler=handler, _read_only=read_only, _forwards=forwards)
+    parser.set_defaults(_handler=handler, _read_only=read_only, _scope=scope)
     return parser
 
 
@@ -708,7 +728,7 @@ def call_command_handler(command: str, pymux: Pymux, arguments: list[str], targe
         if targets:
             _take_targets(command, parser, namespace, targets)
             answer = namespace._handler(pymux, namespace)
-        elif namespace._forwards and pymux.peers.by_address:
+        elif namespace._scope is CommandScope.TARGET and pymux.peers.by_address:
             # A command on a session another server owns runs there.
             from pymux.mirror.forward import forwarded
 
@@ -734,7 +754,7 @@ def _take_targets(
     command: str, parser: argparse.ArgumentParser, namespace: argparse.Namespace, targets: Mapping[str, str]
 ) -> None:
     "Put the targets a peer resolved in place of what the words named."
-    declared: dict[str, Target] = targets_of(parser) if namespace._forwards else {}
+    declared: dict[str, Target] = targets_of(parser) if namespace._scope is CommandScope.TARGET else {}
     for dest, target in targets.items():
         if dest not in declared:
             raise CommandException("%s takes no target %s" % (command, dest))

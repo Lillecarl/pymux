@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandParser, add_command
+from pymux.commands import CommandParser, CommandScope, add_command
 from pymux.notify.notifications import NotificationSource, Urgency
 
 
@@ -37,7 +37,7 @@ def notify(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, notify)
+    parser = add_command(subparsers, notify, scope=CommandScope.PROCESS)
     parser.add_argument("title", metavar="<title>", help="What the notification is.")
     parser.add_argument("body", metavar="<body>", nargs="?", default="", help="What else it says.")
     parser.add_argument(

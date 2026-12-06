@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Any
 
 import anyio
 
-from pymux.commands import CommandException, CommandParser, Target, add_command, add_target
+from pymux.commands import CommandException, CommandParser, CommandScope, Target, add_command, add_target
 from pymux.commands.common import refuse_without_a_waiter, terminal_of
 from pymux.commands.wait_pane_change import DEFAULT_TIMEOUT, pane_to_wait_on, timeout_of
 
@@ -264,6 +264,6 @@ def add_condition_arguments(parser: argparse.ArgumentParser, prefix: str, requir
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, wait_pane, name="wait-pane", forwards=True)
+    parser = add_command(subparsers, wait_pane, scope=CommandScope.TARGET, name="wait-pane")
     add_target(parser, "-t", kind=Target.PANE, dest="target_pane", help="The pane to watch.")
     add_condition_arguments(parser, "", required=True)

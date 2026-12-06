@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandParser, Target, add_command, add_target
+from pymux.commands import CommandParser, CommandScope, Target, add_command, add_target
 from pymux.commands.sessions import find_session
 
 
@@ -23,5 +23,5 @@ def kill_session(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, kill_session, forwards=True)
+    parser = add_command(subparsers, kill_session, scope=CommandScope.TARGET)
     add_target(parser, "-t", kind=Target.SESSION, dest="target_session", help="The session to kill.")

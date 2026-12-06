@@ -9,7 +9,7 @@ if TYPE_CHECKING:
 
 from prompt_toolkit.application.current import get_app
 
-from pymux.commands import CommandException, CommandParser, add_command
+from pymux.commands import CommandException, CommandParser, CommandScope, add_command
 
 
 def show_buffer(pymux: Pymux, args: argparse.Namespace) -> None:
@@ -30,5 +30,5 @@ def show_buffer(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, show_buffer)
+    parser = add_command(subparsers, show_buffer, scope=CommandScope.SERVER)
     parser.add_argument("-b", dest="buffer_name", metavar="<buffer-name>", help="The named buffer to show.")

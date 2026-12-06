@@ -8,7 +8,7 @@ if TYPE_CHECKING:
 
 
 from pymux import introspect
-from pymux.commands import CommandParser, add_command
+from pymux.commands import CommandParser, CommandScope, add_command
 
 
 def dump_stacks(pymux: Pymux, args: argparse.Namespace) -> None:
@@ -25,4 +25,4 @@ def dump_stacks(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    add_command(subparsers, dump_stacks)
+    add_command(subparsers, dump_stacks, scope=CommandScope.PROCESS)

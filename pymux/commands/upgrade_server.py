@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandException, CommandParser, add_command
+from pymux.commands import CommandException, CommandParser, CommandScope, add_command
 
 
 def upgrade_server(pymux: Pymux, args: argparse.Namespace) -> Awaitable[None]:
@@ -37,7 +37,7 @@ def upgrade_server(pymux: Pymux, args: argparse.Namespace) -> Awaitable[None]:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, upgrade_server)
+    parser = add_command(subparsers, upgrade_server, scope=CommandScope.PROCESS)
     parser.add_argument(
         "-W",
         "--close-windows",

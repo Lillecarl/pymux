@@ -11,7 +11,7 @@ if TYPE_CHECKING:
 import anyio
 from prompt_toolkit.application.current import get_app, set_app
 
-from pymux.commands import CommandParser, add_command
+from pymux.commands import CommandParser, CommandScope, add_command
 from pymux.commands.common import show_listing
 from pymux.niceness import as_a_person_runs
 
@@ -79,7 +79,7 @@ def _text(data: bytes | None) -> str:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, run_shell)
+    parser = add_command(subparsers, run_shell, scope=CommandScope.PROCESS)
     parser.add_argument(
         "-b",
         dest="b",

@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandParser, Target, add_command, add_target
+from pymux.commands import CommandParser, CommandScope, Target, add_command, add_target
 from pymux.commands.set_option import add_append_argument, add_unset_argument, set_option
 from pymux.options.options import Scope
 
@@ -23,7 +23,7 @@ def set_window_option(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, set_window_option)
+    parser = add_command(subparsers, set_window_option, scope=CommandScope.SERVER)
     parser.add_argument("-g", dest="g", action="store_true", help="What every new window starts with.")
     add_unset_argument(parser)
     add_append_argument(parser)

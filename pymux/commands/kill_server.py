@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandParser, add_command
+from pymux.commands import CommandParser, CommandScope, add_command
 
 #: How long an attached client waits for the next server after
 #: `kill-server -r`, in seconds.
@@ -44,7 +44,7 @@ def kill_server(pymux: Pymux, args: argparse.Namespace):
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, kill_server)
+    parser = add_command(subparsers, kill_server, scope=CommandScope.PROCESS)
     parser.add_argument(
         "-r",
         dest="restarting",

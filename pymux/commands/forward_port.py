@@ -11,7 +11,7 @@ if TYPE_CHECKING:
 
 from libpymux.protocol import Field, Message, Packet
 
-from pymux.commands import CommandException, CommandParser, add_command, this_client
+from pymux.commands import CommandException, CommandParser, CommandScope, add_command, this_client
 from pymux.commands.common import answer, find_pane
 from pymux.core.forward_requests import ThroughPeer
 from pymux.core.forwarding import (
@@ -190,7 +190,7 @@ def _packet(forward: Forward) -> Message:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, forward_port)
+    parser = add_command(subparsers, forward_port, scope=CommandScope.VIEW)
     parser.add_argument(
         "-L",
         dest="local",

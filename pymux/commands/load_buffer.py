@@ -10,7 +10,7 @@ if TYPE_CHECKING:
 
 from prompt_toolkit.clipboard import ClipboardData
 
-from pymux.commands import CommandException, CommandParser, add_command
+from pymux.commands import CommandException, CommandParser, CommandScope, add_command
 
 
 def load_buffer(pymux: Pymux, args: argparse.Namespace) -> None:
@@ -35,6 +35,6 @@ def load_buffer(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, load_buffer)
+    parser = add_command(subparsers, load_buffer, scope=CommandScope.SERVER)
     parser.add_argument("-b", dest="buffer_name", metavar="<buffer-name>", help="The named buffer to fill.")
     parser.add_argument("filename", metavar="<filename>")

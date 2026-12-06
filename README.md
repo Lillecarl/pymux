@@ -94,8 +94,10 @@ configurations, and its log ranks what pymux does not take yet.
 A Python file in `$XDG_CONFIG_HOME/pymux/plugins` adds commands. It has
 the shape of the example plugin, `pymux/plugins/count_panes.py`: a
 function that takes the server and the parsed arguments, and a
-`register(subparsers)` that calls `add_command` for it. A plugin that
-fails to load is logged and left out.
+`register(subparsers)` that calls `add_command` for it. `scope=` says
+where the command runs when a session belongs to a linked server, from
+`pymux.commands.CommandScope`; a command that does not say fails to load. A
+plugin that fails to load is logged and left out.
 
 The same file can hold an event plugin. It sets `plugin` to a subclass
 of `pymux.plugin_api.Plugin`, and the server runs one of each in a task

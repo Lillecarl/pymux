@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import anyio
 from ptyhost.asciicast import asciicast
 
-from pymux.commands import CommandException, CommandParser, add_command
+from pymux.commands import CommandException, CommandParser, CommandScope, add_command
 from pymux.commands.record_pane import seconds
 from pymux.connection.recording import recordings_directory
 from pymux.web.replay import replay_of
@@ -69,7 +69,7 @@ async def record_export(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, record_export)
+    parser = add_command(subparsers, record_export, scope=CommandScope.PROCESS)
     parser.add_argument(
         "-F",
         dest="format",

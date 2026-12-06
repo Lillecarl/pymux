@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandException, CommandParser, add_command
+from pymux.commands import CommandException, CommandParser, CommandScope, add_command
 from pymux.commands.common import find_pane, terminal_of
 
 
@@ -23,4 +23,4 @@ def clear_history(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    add_command(subparsers, clear_history, forwards=True)
+    add_command(subparsers, clear_history, scope=CommandScope.TARGET)

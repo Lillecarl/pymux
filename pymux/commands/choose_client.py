@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandParser, add_command
+from pymux.commands import CommandParser, CommandScope, add_command
 from pymux.enums import Chooser
 
 
@@ -28,4 +28,4 @@ def choose_client(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    add_command(subparsers, choose_client, read_only=True)
+    add_command(subparsers, choose_client, scope=CommandScope.VIEW, read_only=True)

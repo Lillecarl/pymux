@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandParser, add_command
+from pymux.commands import CommandParser, CommandScope, add_command
 from pymux.commands.common import pane_of_asking_client
 
 
@@ -36,7 +36,7 @@ def open_url(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, open_url)
+    parser = add_command(subparsers, open_url, scope=CommandScope.VIEW)
     parser.add_argument("-c", dest="c", action="store_true", help="Open without asking again.")
     parser.add_argument("-n", dest="n", action="store_true", help="Forward the URL's port, and open nothing.")
     parser.add_argument("url", metavar="<url>")

@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 import anyio
 
-from pymux.commands import CommandParser, Target, add_command, add_target
+from pymux.commands import CommandParser, CommandScope, Target, add_command, add_target
 from pymux.commands.common import send_key, terminal_of, the_pane
 from pymux.keys.key_spelling import event_however_it_is_written
 from pymux.keys.typing_pace import WORDS_PER_MINUTE, Pace, delays
@@ -73,7 +73,7 @@ def words_per_minute(text: str) -> float:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, type_text)
+    parser = add_command(subparsers, type_text, scope=CommandScope.VIEW)
     add_target(parser, "-t", kind=Target.PANE, dest="target_pane", help="The pane to type into.")
     parser.add_argument(
         "-w",

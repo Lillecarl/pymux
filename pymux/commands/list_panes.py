@@ -8,7 +8,7 @@ if TYPE_CHECKING:
     from pymux.core.window_tree import Window
 
 
-from pymux.commands import CommandException, CommandParser, Target, add_command, add_target
+from pymux.commands import CommandException, CommandParser, CommandScope, Target, add_command, add_target
 from pymux.commands.common import (
     add_format_arguments,
     add_tag_filter,
@@ -98,7 +98,7 @@ def list_panes(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, list_panes)
+    parser = add_command(subparsers, list_panes, scope=CommandScope.SERVER)
     parser.add_argument("-a", dest="a", action="store_true", help="The panes of every window of every session.")
     parser.add_argument("-s", dest="s", action="store_true", help="The panes of every window of this session.")
     add_target(parser, "-t", kind=Target.PANE, dest="target_pane", help="The pane whose window to list.")

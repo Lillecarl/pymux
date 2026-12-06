@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     from pymux.tags import Tags
 
 
-from pymux.commands import CommandParser, Target, add_command, add_target
+from pymux.commands import CommandParser, CommandScope, Target, add_command, add_target
 from pymux.commands.common import (
     add_format_arguments,
     add_pane_command_argument,
@@ -79,6 +79,6 @@ def add_arguments(parser: argparse.ArgumentParser):
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, split_window, forwards=True)
+    parser = add_command(subparsers, split_window, scope=CommandScope.TARGET)
     add_arguments(parser)
     add_tag_arguments(parser, "pane")

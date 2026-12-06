@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 import anyio
 
 from pymux import log
-from pymux.commands import CommandException, CommandParser, Target, add_command, add_target
+from pymux.commands import CommandException, CommandParser, CommandScope, Target, add_command, add_target
 from pymux.commands.common import show_listing, the_client
 
 if TYPE_CHECKING:
@@ -80,7 +80,7 @@ async def _show_here(pymux: Pymux, lines: int) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, show_log)
+    parser = add_command(subparsers, show_log, scope=CommandScope.PROCESS)
     parser.add_argument(
         "-n", dest="lines", type=int, default=LINES, metavar="<lines>", help="How many lines, from the end."
     )

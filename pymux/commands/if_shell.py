@@ -9,7 +9,7 @@ if TYPE_CHECKING:
 
 import anyio
 
-from pymux.commands import CommandParser, Target, add_command, add_target, handle_command
+from pymux.commands import CommandParser, CommandScope, Target, add_command, add_target, handle_command
 from pymux.commands.common import the_pane
 from pymux.format import Language, format_pymux_string
 from pymux.niceness import as_a_person_runs
@@ -85,7 +85,7 @@ def _then_run(pymux: Pymux, args: argparse.Namespace, yes: bool):
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, if_shell)
+    parser = add_command(subparsers, if_shell, scope=CommandScope.PROCESS)
     parser.add_argument(
         "-F",
         dest="F",

@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandException, CommandParser, add_command
+from pymux.commands import CommandException, CommandParser, CommandScope, add_command
 
 
 def set_environment(pymux: Pymux, args: argparse.Namespace) -> None:
@@ -34,7 +34,7 @@ def set_environment(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, set_environment)
+    parser = add_command(subparsers, set_environment, scope=CommandScope.SERVER)
     parser.add_argument(
         "-g", dest="g", action="store_true", help="Fill the global scope, which new sessions start from."
     )

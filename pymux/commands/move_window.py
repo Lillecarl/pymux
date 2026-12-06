@@ -8,7 +8,7 @@ if TYPE_CHECKING:
     from pymux.core.window_tree import Window
 
 
-from pymux.commands import CommandException, CommandParser, Role, Target, add_command, add_target
+from pymux.commands import CommandException, CommandParser, CommandScope, Role, Target, add_command, add_target
 from pymux.commands.common import follow, session_part, the_window
 from pymux.ids import WindowIndex
 
@@ -120,7 +120,7 @@ def _move(pymux: Pymux, args: argparse.Namespace) -> Window:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, move_window, forwards=True)
+    parser = add_command(subparsers, move_window, scope=CommandScope.TARGET)
     add_target(
         parser,
         "-s",

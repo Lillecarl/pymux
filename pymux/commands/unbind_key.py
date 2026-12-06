@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandException, CommandParser, add_command
+from pymux.commands import CommandException, CommandParser, CommandScope, add_command
 from pymux.options.options import a_file_speaks
 
 
@@ -28,7 +28,7 @@ def unbind_key(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, unbind_key)
+    parser = add_command(subparsers, unbind_key, scope=CommandScope.PROCESS)
     table = parser.add_mutually_exclusive_group()
     table.add_argument("-n", dest="n", action="store_true", help="Remove a binding that needs no prefix.")
     table.add_argument("-T", dest="table", metavar="<key-table>", help="Remove it from this key table.")

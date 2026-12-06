@@ -10,7 +10,7 @@ if TYPE_CHECKING:
 
 from prompt_toolkit.data_structures import Size
 
-from pymux.commands import CommandException, CommandParser, add_command
+from pymux.commands import CommandException, CommandParser, CommandScope, add_command
 from pymux.commands.common import (
     add_format_arguments,
     add_pane_command_argument,
@@ -144,7 +144,7 @@ async def _open(pymux: Pymux, args: argparse.Namespace, session: Session) -> Non
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, new_session)
+    parser = add_command(subparsers, new_session, scope=CommandScope.PROCESS)
     parser.add_argument("-s", dest="session_name", metavar="<session-name>", help="The name of the session.")
     parser.add_argument("-n", dest="window_name", metavar="<window-name>", help="The name of the first window.")
     parser.add_argument(

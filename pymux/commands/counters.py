@@ -8,7 +8,7 @@ if TYPE_CHECKING:
 
 
 from pymux import introspect
-from pymux.commands import CommandParser, add_command
+from pymux.commands import CommandParser, CommandScope, add_command
 from pymux.commands.common import show_listing
 
 
@@ -23,4 +23,4 @@ def counters(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    add_command(subparsers, counters)
+    add_command(subparsers, counters, scope=CommandScope.PROCESS)

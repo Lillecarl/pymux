@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 
-from pymux.commands import CommandParser, add_command
+from pymux.commands import CommandParser, CommandScope, add_command
 from pymux.commands.common import the_window
 
 
@@ -24,7 +24,7 @@ def swap_pane(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, swap_pane, forwards=True)
+    parser = add_command(subparsers, swap_pane, scope=CommandScope.TARGET)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("-D", dest="D", action="store_true", help="Swap with the pane above.")
     group.add_argument("-U", dest="U", action="store_true", help="Swap with the pane below.")

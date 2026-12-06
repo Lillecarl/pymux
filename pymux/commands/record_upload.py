@@ -10,7 +10,7 @@ from ptyhost.asciicast import asciicast
 
 from pymux import __version__
 from pymux.asciinema import Upload, UploadError, Visibility, upload
-from pymux.commands import CommandException, CommandParser, add_command
+from pymux.commands import CommandException, CommandParser, CommandScope, add_command
 from pymux.commands.record_export import the_session_file
 from pymux.commands.record_pane import seconds
 
@@ -56,7 +56,7 @@ async def record_upload(pymux: Pymux, args: argparse.Namespace) -> None:
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):
-    parser = add_command(subparsers, record_upload)
+    parser = add_command(subparsers, record_upload, scope=CommandScope.PROCESS)
     parser.add_argument("-T", dest="title", metavar="<title>", help="The recording's title on the server.")
     parser.add_argument("-d", dest="description", metavar="<text>", help="Its description, in markdown.")
     parser.add_argument(
