@@ -6,9 +6,10 @@ the targets the command names, finds the session they are in, and sends
 the words to the owner over a stream of its own: the targets in the
 owner's ids, and the pane the person here is in, which the owner reads
 as the caller's pane, with a target named or not. So a command with no
-target acts where the person is, the same as it does on the owner. Only
-commands marked `forwards` come here (`commands.add_command`); a command
-about what one client looks at stays here. Lillecarl/pyterm#761.
+target acts where the person is, the same as it does on the owner. A
+`CommandScope.TARGET` command comes here, and so does a command whose
+handler finds that what it changes is the owner's (`to_the_owner`); a
+command about what one client looks at stays here. Lillecarl/pyterm#761.
 
 The person's client follows a command that moves the owner's caller to
 another window, the way `new-window` moves the client that runs it. The
@@ -26,7 +27,7 @@ from typing import TYPE_CHECKING, Any, cast
 from prompt_toolkit.application.current import set_app
 
 from ..answer import Answer
-from ..commands import CommandException, Target, this_client
+from ..commands import CommandException, Target, parser_tree, targets_of, this_client
 from ..commands.common import find_pane, find_window, session_of_target, session_part
 from ..enums import Woke
 from .program import owner_pane_id
@@ -39,7 +40,7 @@ if TYPE_CHECKING:
     from ..core.window_tree import Window
     from .peer import Peer
 
-__all__ = ["forwarded", "run_there"]
+__all__ = ["forwarded", "run_there", "to_the_owner"]
 
 #: How long the client waits for the tree to bring the pane a forwarded
 #: command left the owner's caller on. A tree follows a change within a
@@ -115,6 +116,18 @@ def run_there(pymux: Pymux, command: str, arguments: list[str], name: str) -> Co
     peer = pymux.peers.named(name)
     text = shlex.join([command, *_without_server(arguments)])
     return _run(pymux, peer, text, {}, None, None, pymux.answer, this_client(pymux))
+
+
+def to_the_owner(pymux: Pymux, namespace: argparse.Namespace) -> Coroutine[Any, Any, None] | None:
+    """
+    The run on the owner of a command whose handler found that what it
+    changes is a mirrored session's: `set-option` on a session option of
+    one, which the owner holds and the tree brings back. None when the
+    targets are this server's after all.
+    """
+    _parser, subparsers = parser_tree()
+    declared = targets_of(subparsers.choices[namespace._command])
+    return forwarded(pymux, namespace._command, namespace._arguments, namespace, declared)
 
 
 def _without_server(arguments: list[str]) -> list[str]:

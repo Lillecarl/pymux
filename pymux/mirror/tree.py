@@ -29,11 +29,13 @@ from ..core.splits import HSplit, Split, VSplit
 from ..core.window_tree import LayoutTypes, Window
 from ..enums import Woke
 from ..ids import WindowIndex
+from ..options.session_options import SessionOptions
 from ..options.tables import (
     ColumnWidthRow,
     PaneRow,
     PaneTagRow,
     PaneUserVarRow,
+    SessionOptionRow,
     SessionRow,
     SessionTagRow,
     SplitRow,
@@ -60,6 +62,7 @@ __all__ = ["TREE_ROWS", "MirrorTree", "RemoteSession", "Tree", "read_tree", "tre
 TREE_ROWS: tuple[type, ...] = (
     SessionRow,
     SessionTagRow,
+    SessionOptionRow,
     WindowRow,
     WindowOptionRow,
     WindowTagRow,
@@ -351,6 +354,7 @@ class MirrorTree:
     def _update_sessions(self, server: str, server_id: str, rows: dict[type, list[Any]]) -> None:
         windows = _grouped([row for row in rows[WindowRow] if row.linked], "session_id")
         tags = _grouped(rows[SessionTagRow], "session_id")
+        options = {row.session_id: row for row in rows[SessionOptionRow]}
         kept: dict[int, Session] = {}
         for row in sorted(rows[SessionRow], key=lambda row: row.position):
             session = self.sessions.get(row.session_id)
@@ -365,6 +369,7 @@ class MirrorTree:
             )
             session.name = name
             session.tags = {tag.key: tag.value for tag in tags.get(row.session_id, ())}
+            _own_options(session, options.get(row.session_id))
             ordered = sorted(windows.get(row.session_id, ()), key=lambda window: window.position)
             session.arrangement.windows[:] = [self.windows[window.window_id] for window in ordered]
             kept[row.session_id] = session
@@ -385,6 +390,24 @@ class MirrorTree:
 def _path(column: str) -> tuple[str, ...]:
     "A `server` or `server_ids` column, one server for each part."
     return tuple(column.split("/")) if column else ()
+
+
+def _own_options(session: Session, row: Any) -> None:
+    """
+    A mirrored session's own options are the owner's: what it set, and
+    nothing set here, which `set-option` sends there. What the owner
+    left unset reads this server's defaults. Lillecarl/pyterm#1100.
+    """
+    wanted: dict[str, Any] = loaded_options(SessionOptions, row) if row is not None else {}
+    held = session.options.own()
+    for attribute in held.keys() - wanted.keys():
+        session.options.forget(attribute)
+    for attribute, value in wanted.items():
+        if held.get(attribute, _UNSET) != value:
+            setattr(session.options, attribute, value)
+
+
+_UNSET = object()
 
 
 def _without_sessions(rows: dict[type, list[Any]], sessions: set[int]) -> dict[type, list[Any]]:

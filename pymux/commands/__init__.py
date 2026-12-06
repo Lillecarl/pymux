@@ -728,6 +728,11 @@ def call_command_handler(command: str, pymux: Pymux, arguments: list[str], targe
         _failed(pymux, command, namespace, CommandException("the server is upgrading"))
         return None
 
+    # The words as typed, for a handler that finds its target on another
+    # server and sends them there (`mirror.forward.to_the_owner`).
+    namespace._command = command
+    namespace._arguments = list(arguments)
+
     client_state = this_client(pymux)
     if client_state is not None and client_state.read_only and not namespace._read_only:
         _failed(pymux, command, namespace, CommandException("client is read-only"))
@@ -766,8 +771,12 @@ def call_command_handler(command: str, pymux: Pymux, arguments: list[str], targe
 def _take_targets(
     command: str, parser: argparse.ArgumentParser, namespace: argparse.Namespace, targets: Mapping[str, str]
 ) -> None:
-    "Put the targets a peer resolved in place of what the words named."
-    declared: dict[str, Target] = targets_of(parser) if namespace._scope is CommandScope.TARGET else {}
+    """
+    Put the targets a peer resolved in place of what the words named. A
+    command of any scope may have been sent: a SERVER command whose
+    target was a mirrored session goes to its owner as well.
+    """
+    declared = targets_of(parser)
     for dest, target in targets.items():
         if dest not in declared:
             raise CommandException("%s takes no target %s" % (command, dest))

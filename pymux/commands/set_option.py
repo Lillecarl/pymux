@@ -1,16 +1,20 @@
 from __future__ import annotations
 
 import argparse
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable
+
     from pymux.core.main import Pymux
     from pymux.core.session import OwnOptions
+    from pymux.core.window_tree import Window
     from pymux.options.options import Holder
 
 
 from pymux.commands import CommandException, CommandParser, CommandScope, Target, add_command, add_target
 from pymux.commands.common import answer, find_window, option_as_written, session_of_target
+from pymux.mirror.forward import to_the_owner
 from pymux.options import user_options
 from pymux.options.options import FieldOption, Option, Scope, SetOptionError, a_file_speaks
 
@@ -85,9 +89,14 @@ def set_option(
     args: argparse.Namespace,
     scope: Scope = Scope.SESSION,
     target: Holder | None = None,
-) -> None:
+) -> Awaitable[None] | None:
     """
     Set an option of the server, a session, a window or a client.
+
+    A session or a window mirrored from another server has its options
+    there: the command runs on the owner, and the tree brings what it
+    set back here. `-g` sets this server's defaults, which fill what the
+    owner left unset. Lillecarl/pyterm#1100.
 
     -g: for a session option, the default every session reads unless
         it set its own. For a window option, what every new window
@@ -130,7 +139,7 @@ def set_option(
 
     if user_options.is_user_option(name):
         _set_user_option(pymux, args, scope, name, value)
-        return
+        return None
 
     option = find_option(pymux, name, scope)
 
@@ -141,7 +150,7 @@ def set_option(
         # alone, and its command is still named. Lillecarl/pyterm#1030.
         home = next((each for each, table in pymux.option_tables.items() if name in table), None)
         if home is None and getattr(args, "q", False):
-            return
+            return None
         if home is None or home is Scope.CLIENT:
             raise CommandException(_not_here(pymux, name, scope))
         scope = home
@@ -157,6 +166,9 @@ def set_option(
             if target is None:
                 raise CommandException("can't find window: %s" % (named,))
 
+    if _held_by_an_owner(pymux, option, args, target) and (there := to_the_owner(pymux, args)) is not None:
+        return there
+
     if args.unset:
         if value is not None:
             raise CommandException("-u takes no value: it puts back the one %s had before it was set" % (name,))
@@ -165,11 +177,11 @@ def set_option(
         except SetOptionError as e:
             raise CommandException(e.message)
         _drop_every_own_value(pymux, option, args)
-        return
+        return None
 
     if value is None:
         answer(pymux, "%s %s" % (name, option_as_written(pymux, option, args, target)))
-        return
+        return None
 
     try:
         if getattr(args, "a", False):
@@ -186,6 +198,23 @@ def set_option(
             _drop_every_own_value(pymux, option, args)
     except SetOptionError as e:
         raise CommandException(e.message)
+    return None
+
+
+def _held_by_an_owner(pymux: Pymux, option: Option, args: argparse.Namespace, target: Holder | None) -> bool:
+    "Whether the value this sets is a mirrored session's or window's own, which its owner holds."
+    if option.scope is Scope.SESSION:
+        session = next((each for each in pymux.sessions if each.options is target), None)
+    elif option.scope is Scope.WINDOW and not getattr(args, "g", 0):
+        try:
+            window = option.held_by(pymux, target)
+        except SetOptionError:
+            # No window yet: the set below says so.
+            return False
+        session = pymux.session_of_window(cast("Window", window))
+    else:
+        return False
+    return session is not None and session.remote is not None
 
 
 def _set_user_option(
