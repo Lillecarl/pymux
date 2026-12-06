@@ -18,13 +18,22 @@ import anyio
 from ..commands import CommandException
 from ..mirror.rows import rows_there, server_label
 from ..query import JobTagView, JobView
+from .job import describe
 
 if TYPE_CHECKING:
     from ..core.main import Pymux
     from ..mirror.peer import Peer
     from ..tags import Tags
 
-__all__ = ["ListedJob", "Unanswered", "listed_here", "listed_there", "newest_first"]
+__all__ = [
+    "ListedJob",
+    "Unanswered",
+    "listed_here",
+    "listed_line",
+    "listed_there",
+    "newest_first",
+    "unanswered_line",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,3 +136,12 @@ async def listed_there(pymux: Pymux) -> tuple[list[ListedJob], list[Unanswered]]
 
 def newest_first(rows: list[ListedJob]) -> list[ListedJob]:
     return sorted(rows, key=lambda row: (row.started, row.id), reverse=True)
+
+
+def listed_line(job: ListedJob) -> str:
+    "`list-jobs`'s line of a job, after the server's name when it is another's."
+    return "%s: %s" % (job.label, describe(job)) if job.server else describe(job)
+
+
+def unanswered_line(unanswered: Unanswered) -> str:
+    return "%s: %s" % unanswered

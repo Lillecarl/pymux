@@ -1129,7 +1129,7 @@ class ChooserView:
 
 
 def _job_line(job: ListedJob) -> str:
-    "What the job chooser says of a job: `list-jobs`'s line, after the server's name when it is another's."
-    from pymux.jobs.job import describe
+    "What the job chooser says of a job: `list-jobs`'s line."
+    from pymux.jobs.listed import listed_line
 
-    return "%s: %s" % (job.label, describe(job)) if job.server else describe(job)
+    return listed_line(job)

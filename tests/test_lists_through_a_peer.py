@@ -11,8 +11,9 @@ import pytest
 from prompt_toolkit.application.current import set_app
 from test_a_server_mirrors_a_server import run_as, shown_here, the_probe_does_not_leave_this_machine, two_servers, until
 
+from pymux.answer import Answer, current_answer
 from pymux.chooser import LISTS_LINKED_SERVERS
-from pymux.commands import CommandException
+from pymux.commands import CommandException, handle_command
 from pymux.enums import Chooser
 from pymux.query import SEEDS, ask
 
@@ -97,6 +98,47 @@ async def test_a_server_that_cannot_answer_says_so_in_the_chooser(two_servers, m
 
     await until(lambda: "no such column: server" in drawn(), "the chooser says why the owner is missing", seen=drawn)
     assert listed(client) == [("", 1, "echo here")]
+
+
+async def answered(peer, client, line: str) -> list[str]:
+    "What a command run as the client at the peer answers, line by line."
+    reply = Answer()
+    current_answer.set(reply)
+    try:
+        with set_app(client.app):
+            pending = handle_command(peer, line)
+        # A command that waits answers when it ends, into the answer of the caller.
+        if pending is not None:
+            await pending
+    finally:
+        current_answer.set(None)
+    return "\n".join(reply.output).splitlines()
+
+
+async def test_list_jobs_here_lists_the_jobs_there(two_servers):
+    owner, peer, client = two_servers
+    owner.jobs.submit("echo there", None, [("deploy", None)])
+    owner.jobs.submit("echo elsewhere", None)
+    peer.jobs.submit("echo here", None, [("deploy", None)])
+    await linked(owner, peer, client, on_the_mirror=False)
+    (there,) = peer.peers.by_address.values()
+
+    lines = await answered(peer, client, "list-jobs --tag deploy")
+    assert len(lines) == 2, lines
+    assert lines[0].startswith("1 ") and lines[1].startswith("%s: 1 " % (there.server,)), lines
+    assert lines[0].endswith("echo here [deploy]") and lines[1].endswith("echo there [deploy]"), lines
+
+
+async def test_list_jobs_says_which_server_did_not_answer(two_servers, monkeypatch):
+    owner, peer, client = two_servers
+    await linked(owner, peer, client, on_the_mirror=False)
+    (there,) = peer.peers.by_address.values()
+
+    async def refuses(*_arguments, **_keywords):
+        raise CommandException("no such column: server")
+
+    monkeypatch.setattr(there, "run_command", refuses)
+    assert await answered(peer, client, "list-jobs") == ["%s: no such column: server" % (there.server,)]
 
 
 async def test_sql_here_reads_the_jobs_there(two_servers):
