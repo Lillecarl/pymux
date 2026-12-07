@@ -34,7 +34,15 @@ from argcomplete.lexers import split_line
 from prompt_toolkit.completion import CompleteEvent, Completer, Completion
 from prompt_toolkit.document import Document
 
-from pymux.commands import CommandException, CommandParser, Target, build_parser_tree, parser_tree, target_of
+from pymux.commands import (
+    SERVER_DEST,
+    CommandException,
+    CommandParser,
+    Target,
+    build_parser_tree,
+    parser_tree,
+    target_of,
+)
 from pymux.commands.aliases import ALIASES
 from pymux.core.forward_requests import ThroughPeer
 from pymux.core.forwarding import Direction
@@ -411,6 +419,8 @@ _completion_tree: tuple[CommandParser, argparse._SubParsersAction[CommandParser]
 
 def _completer_of(name: str, action: argparse.Action):
     "What completes this argument of this command, or None."
+    if action.dest == SERVER_DEST:
+        return partial(_asked, "complete-server")
     kind = target_of(action)
     return _VALUE_COMPLETERS.get((name, action.dest)) or (None if kind is None else TARGET_COMPLETERS[kind])
 

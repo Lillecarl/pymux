@@ -64,6 +64,8 @@ class CommandResult(NamedTuple):
     pane_id: int | None = None
     #: What the command showed, for a command a peer forwarded.
     messages: tuple[str, ...] = ()
+    #: Whether the command moved its caller off the pane it started on.
+    moved: bool = False
 
     @property
     def ok(self) -> bool:
@@ -151,6 +153,7 @@ class Reply:
         self._exit_code = 0
         self._pane_id: int | None = None
         self._messages: tuple[str, ...] = ()
+        self._moved = False
 
     def feed(self, data: bytes) -> None:
         for raw in self._framer.feed(data):
@@ -166,11 +169,14 @@ class Reply:
                 self._exit_code = packet[Field.CODE]
                 pane_id = packet.get(Field.PANE_ID)
                 self._pane_id = pane_id if isinstance(pane_id, int) else None
+                self._moved = packet.get(Field.MOVED) is True
                 messages = packet.get(Field.MESSAGE) or ()
                 self._messages = tuple(message for message in messages if isinstance(message, str))
 
     def result(self) -> CommandResult:
-        return CommandResult("".join(self._out), "".join(self._err), self._exit_code, self._pane_id, self._messages)
+        return CommandResult(
+            "".join(self._out), "".join(self._err), self._exit_code, self._pane_id, self._messages, self._moved
+        )
 
 
 def checked(text: str, result: CommandResult, check: bool) -> CommandResult:

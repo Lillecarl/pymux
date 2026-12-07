@@ -69,7 +69,10 @@ def _size_with_no_client(pymux: Pymux, args: argparse.Namespace) -> Size | None:
 
 def new_session(pymux: Pymux, args: argparse.Namespace):
     """
-    Create a session on this server.
+    Create a session, here or on a linked server.
+
+    `--server` makes it on the linked server it names, and the client
+    moves to it there too.
 
     The client that asks moves to the new session, the way tmux
     attaches one. `-d` leaves the client where it is.
@@ -124,7 +127,9 @@ async def _open(pymux: Pymux, args: argparse.Namespace, session: Session) -> Non
         except ValueError:
             client_state = None
 
-        if client_state is not None and not client_state.temporary:
+        # A person on a linked server is attached here first, and the
+        # client there follows the move.
+        if client_state is not None and (not client_state.temporary or client_state.stands_in):
             pymux.attach_client_to(client_state, session)
 
     if args.P:

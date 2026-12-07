@@ -116,6 +116,7 @@ class Requests:
             session = self.connection.pymux.session_holding(pane) if pane is not None else None
 
             client_state = create_app(ClientRole(self.connection), start=False, session=session)
+            client_state.stands_in = bool(packet.get(Field.FORWARDED))
             if pane is not None and session is not None:
                 client_state.caller_pane_id = pane.pane_id
                 with set_app(client_state.app):
@@ -145,6 +146,7 @@ class Requests:
             self.connection.close_connection()
             return
         client_state = client.state
+        started_on = _left_on(client_state)
 
         with set_app(client_state.app):
             try:
@@ -191,7 +193,8 @@ class Requests:
                         {
                             Field.CMD: Packet.EXIT,
                             Field.CODE: exit_code,
-                            Field.PANE_ID: _left_on(client_state),
+                            Field.PANE_ID: (left_on := _left_on(client_state)),
+                            Field.MOVED: left_on != started_on,
                             Field.MESSAGE: reply.messages,
                         }
                     )

@@ -96,8 +96,11 @@ the shape of the example plugin, `pymux/plugins/count_panes.py`: a
 function that takes the server and the parsed arguments, and a
 `register(subparsers)` that calls `add_command` for it. `scope=` says
 where the command runs when a session belongs to a linked server, from
-`pymux.commands.CommandScope`; a command that does not say fails to load. A
-plugin that fails to load is logged and left out.
+`pymux.commands.CommandScope`; a command that does not say fails to load.
+A command of the `PROCESS` or `SERVER` scope takes `--server <name>` with
+no more work, and runs on that linked server: `new-session --server mac`
+makes a session on `mac` and takes the client to it. Tab offers the
+names. A plugin that fails to load is logged and left out.
 
 The same file can hold an event plugin. It sets `plugin` to a subclass
 of `pymux.plugin_api.Plugin`, and the server runs one of each in a task

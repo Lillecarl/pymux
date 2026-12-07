@@ -43,7 +43,7 @@ from pymux import async_sqlite, introspect
 
 from .commands import CommandException
 from .log import logger
-from .mirror.rows import rows_there
+from .mirror.rows import rows_there, server_label
 from .options.tables import LIVE_ROWS, SavedQueryRow, affinity
 
 if TYPE_CHECKING:
@@ -79,9 +79,8 @@ if not apsw.using_amalgamation or not apsw.apsw_version().startswith(apsw.sqlite
 
 #: What this server answers with. Agents read it with `PRAGMA
 #: user_version` and re-read the tables when it differs from what they
-#: were told. 20: `jobs` and `job_tags` hold the jobs of linked servers,
-#: and `server` names the server of each row.
-SCHEMA_VERSION = 20
+#: were told. 21: `servers` lists the servers this one links to.
+SCHEMA_VERSION = 21
 
 #: The questions every boot starts with. A name an agent saves later
 #: replaces one of these for the rest of the boot; the next boot seeds
@@ -162,6 +161,15 @@ SEEDS = [
                     " FROM live.clients c LEFT JOIN live.client_options o USING (client_id)"
                     " LEFT JOIN live.sessions s USING (session_id)"
                     " WHERE c.terminal_name IS NOT NULL ORDER BY c.connected"
+                ),
+            ),
+            (
+                "server",
+                (
+                    # The name a list shows where it names one server alone, else the address.
+                    "SELECT CASE WHEN (SELECT count(*) FROM servers o WHERE o.label = s.label) = 1"
+                    " THEN s.label ELSE s.address END AS word,"
+                    " s.address || ', ' || s.state AS says FROM servers s ORDER BY word"
                 ),
             ),
             ("job", "SELECT id AS word, command AS says FROM jobs WHERE server = '' ORDER BY id"),
@@ -256,6 +264,18 @@ class ForwardView:
     dest: str
     #: Why it is not open; empty while it is.
     error: str
+
+
+@dataclass(frozen=True, slots=True)
+class ServerView:
+    "A server this one links to (`connect`), which `--server` can name."
+
+    #: What `connect` dialed, which names it always.
+    address: str
+    #: What a list shows as its name (`mirror.rows.server_label`).
+    label: str
+    #: `linked`, `linking`, or why the link is down.
+    state: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -396,6 +416,12 @@ def _key_names(pymux: Pymux) -> Iterator[KeyNameView]:
         yield KeyNameView(name, says, kind.value)
 
 
+def _servers(pymux: Pymux) -> Iterator[ServerView]:
+    for address, peer in pymux.peers.by_address.items():
+        state = "linked" if peer.connected and peer.accepted else peer.error or "linking"
+        yield ServerView(address, server_label(peer), state)
+
+
 def _forwards(pymux: Pymux) -> Iterator[ForwardView]:
     held = [(client.client_id or "", client.forwards) for client in pymux._client_states]
     # A peer that forwards for this server is named where a client is. Lillecarl/pyterm#976.
@@ -482,6 +508,7 @@ def tables_of(pymux: Pymux) -> dict[tuple[str, str], Table]:
         ("main", "layouts"): Table(LayoutView, partial(_layouts, pymux)),
         ("main", "key_names"): Table(KeyNameView, partial(_key_names, pymux)),
         ("main", "forwards"): Table(ForwardView, partial(_forwards, pymux)),
+        ("main", "servers"): Table(ServerView, partial(_servers, pymux)),
         ("main", "collector"): Table(CollectorView, partial(_collector, pymux)),
         ("main", "collector_types"): Table(CollectorTypeView, partial(_collector_types, pymux)),
     }

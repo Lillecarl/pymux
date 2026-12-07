@@ -219,6 +219,7 @@ class ClientState:
         # A command's client lives for one command, and no command
         # spans an upgrade.
         "temporary": Keep.DROPPED,
+        "stands_in": Keep.DROPPED,
         # `upgrade-server` closes a recorder before the snapshot.
         "headless": Keep.DROPPED,
         "holds_size": Keep.DROPPED,
@@ -455,6 +456,12 @@ class ClientState:
         #: a connection that closes before it can ask a browser to do
         #: anything.
         self.temporary = False
+
+        #: True for a temporary client that runs a command a linked
+        #: server sent for a person there. A command that moves its
+        #: client moves this one, and the peer moves the person's
+        #: client after it (`Field.MOVED`). Lillecarl/pyterm#1100.
+        self.stands_in = False
 
         #: True for the client of `record-session`: it draws, into a
         #: recording, and no terminal and no person is behind it.

@@ -109,9 +109,11 @@ def forwarded(
 def run_there(pymux: Pymux, command: str, arguments: list[str], name: str) -> Coroutine[Any, Any, None]:
     """
     The run of a command on the linked server `--server` names
-    (`CommandScope.SERVER`). That server runs it as its own, with no
-    caller pane: what it holds for every session is the same from any of
-    them. Lillecarl/pyterm#1100.
+    (`CommandScope.takes_a_server`). That server runs it as its own,
+    with no caller pane: what it holds for every session is the same
+    from any of them. A command that moves its caller there, as
+    `new-session` does, moves the client here to the mirror of where it
+    went. Lillecarl/pyterm#1100.
     """
     peer = pymux.peers.named(name)
     text = shlex.join([command, *_without_server(arguments)])
@@ -207,21 +209,32 @@ async def _run(
     if asker is not None:
         for line in result.stderr.splitlines():
             asker.warn(line)
-    if client is not None and caller is not None and result.pane_id is not None:
-        await _follow(pymux, client, peer, caller, result.pane_id)
+    if client is not None and result.pane_id is not None and (caller is not None or result.moved):
+        await _follow(pymux, client, peer, caller, result.pane_id, result.moved)
 
 
-async def _follow(pymux: Pymux, client: ClientState, peer: Peer, caller: Pane, pane_id: int) -> None:
-    "Move the client to the window the owner left its caller in, when that is another one."
+async def _follow(
+    pymux: Pymux, client: ClientState, peer: Peer, caller: Pane | None, pane_id: int, moved: bool
+) -> None:
+    """
+    Move the client to the window the owner left its caller in, when
+    that is another one. Into another session only when the owner says
+    the command moved its caller (`Field.MOVED`): its caller with no
+    pane of its own starts on any session there.
+    """
     pane = await peer.tree.pane_once_here(pane_id, FOLLOW_WITHIN)
     if pane is None or pane is caller:
         return
     window = pymux._window_holding(pane)
-    if window is None or window is pymux._window_holding(caller):
+    if window is None or (caller is not None and window is pymux._window_holding(caller)):
         return
     session = pymux.session_of_window(window)
-    if session is None or session is not client.session:
+    if session is None:
         return
+    if session is not client.session:
+        if not moved:
+            return
+        pymux.attach_client_to(client, session)
     with set_app(client.app):
         session.arrangement.set_active_window(window)
     pymux.invalidate(Woke.TREE_MIRRORED)

@@ -606,6 +606,10 @@ class Field(StrEnum):
     PASSWORD = "password"
     PANE = "pane"
     PANE_ID = "pane_id"
+    #: In an `exit`, true when the command moved its caller to another
+    #: pane than it started on: a peer's client follows it there, to
+    #: another session too. An `exit` without it moved nothing.
+    MOVED = "moved"
     WRITABLE = "writable"
     DETACH_OTHERS = "detach-others"
     HANG_UP = "hang-up"

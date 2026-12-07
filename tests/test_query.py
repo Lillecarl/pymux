@@ -43,6 +43,7 @@ async def test_a_question_sees_the_jobs_and_the_live_tables():
         "layouts",
         "key_names",
         "forwards",
+        "servers",
         "collector",
         "collector_types",
     }

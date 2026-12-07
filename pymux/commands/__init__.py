@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from pymux.core.main import Pymux
 
 __all__ = [
+    "SERVER_DEST",
     "CommandException",
     "CommandScope",
     "Role",
@@ -384,7 +385,8 @@ class CommandScope(StrEnum):
     #: into a pane, its machine. Runs where the client is.
     VIEW = "view"
     #: This server, whatever session the caller is on: its life, its
-    #: links, its keys and configuration, its machine. Runs here.
+    #: links, its keys and configuration, its machine, the sessions it
+    #: makes. Runs here; `--server` runs it on the linked server it names.
     PROCESS = "process"
     #: The session, window or pane its targets name. Runs on the server
     #: that owns that session, with each target in the owner's ids.
@@ -394,6 +396,15 @@ class CommandScope(StrEnum):
     #: runs here until Lillecarl/pyterm#1100 routes it there. `--server`
     #: runs it on the linked server it names.
     SERVER = "server"
+
+    @property
+    def takes_a_server(self) -> bool:
+        """
+        Whether a command of this scope takes `--server`, to run on a
+        linked server: anything a server does, as against what one
+        client sees, or what a target already says the place of.
+        """
+        return self in (CommandScope.PROCESS, CommandScope.SERVER)
 
 
 class Role(StrEnum):
@@ -412,6 +423,9 @@ def target_metavar(kind: Target, role: Role) -> str:
         return "[<%s-session>:]<%s-index>" % (role, role)
     return "<%s-%s>" % (role, kind)
 
+
+#: Where `--server` puts the server it names (`CommandScope.takes_a_server`).
+SERVER_DEST: Final = "_server"
 
 #: Each metavar `target_metavar` spells. `add_commands_to` refuses one
 #: that no `add_target` declared.
@@ -491,10 +505,10 @@ def add_command(
         add_help=False,
     )
     parser.set_defaults(_handler=handler, _read_only=read_only, _scope=scope)
-    if scope is CommandScope.SERVER:
+    if scope.takes_a_server:
         parser.add_argument(
             "--server",
-            dest="_server",
+            dest=SERVER_DEST,
             metavar="<server>",
             default="",
             help="Run it on this linked server, by its address or the name a list shows.",
@@ -742,7 +756,7 @@ def call_command_handler(command: str, pymux: Pymux, arguments: list[str], targe
         if targets:
             _take_targets(command, parser, namespace, targets)
             answer = namespace._handler(pymux, namespace)
-        elif namespace._scope is CommandScope.SERVER and namespace._server:
+        elif namespace._scope.takes_a_server and namespace._server:
             from pymux.mirror.forward import run_there
 
             answer = run_there(pymux, command, arguments, namespace._server)
