@@ -7,6 +7,7 @@ Lillecarl/pyterm#1099, Lillecarl/pyterm#1100.
 
 from __future__ import annotations
 
+import anyio
 import pytest
 from prompt_toolkit.application.current import set_app
 from test_a_server_mirrors_a_server import run_as, shown_here, the_probe_does_not_leave_this_machine, two_servers, until
@@ -152,6 +153,35 @@ async def test_sql_here_reads_the_jobs_there(two_servers):
 
     mine = await ask(peer, "SELECT server, id FROM jobs WHERE server = ''", {}, 0, 10)
     assert mine.rows == [("", 1)]
+
+
+async def test_reading_the_jobs_there_owes_no_tree(two_servers):
+    """
+    A list read here is this server's question, not a person's: the
+    owner sends no tree for it. Twenty-seven MCP servers reading jobs
+    every thirty seconds made an owner send its whole tree to each of
+    its peers about once a second, and a key waited behind them.
+    """
+    owner, peer, client = two_servers
+    await linked(owner, peer, client, on_the_mirror=False)
+    (link,) = owner.peer_links()
+    owed: list[None] = []
+    real = link.answer
+
+    def answer() -> None:
+        owed.append(None)
+        real()
+
+    link.answer = answer
+    # The sizes the attach sent are answered first. Lillecarl/pyterm#875.
+    await anyio.sleep(0.5)
+    owed.clear()
+
+    await ask(peer, "SELECT server, id FROM jobs", {}, 0, 10)
+    assert owed == []
+
+    await answered(peer, client, "list-jobs")
+    assert owed == []
 
 
 async def test_a_tag_there_joins_only_the_job_it_was_put_on(two_servers):

@@ -717,19 +717,26 @@ class Peer:
             },
         )
 
-    async def run_command(self, text: str, pane_id: int | None, targets: dict[str, str]) -> CommandResult:
+    async def run_command(
+        self, text: str, pane_id: int | None, targets: dict[str, str], for_a_person: bool = True
+    ) -> CommandResult:
         """
         Run one command on the owner, as a command typed in its pane
         `pane_id` runs there, and read what it says. It goes on a
         stream of its own, because the owner answers a command and
         closes the connection it came on.
+
+        `for_a_person` says a person here ran it and may preview what it
+        does. The owner then answers every link that watches it with a
+        whole tree (`PeerLink.answer`), so a question this server asks
+        for itself, such as a linked list's rows, says False.
         """
         if self.stream is None:
             raise CommandException("the link to %s is down" % (self.address,))
         reply = Reply()
         async with await dial_beside(self.address, self.stream) as stream:
             await stream.send(
-                command_packet(text, None if pane_id is None else str(pane_id), None, targets, forwarded=True)
+                command_packet(text, None if pane_id is None else str(pane_id), None, targets, forwarded=for_a_person)
             )
             while True:
                 try:

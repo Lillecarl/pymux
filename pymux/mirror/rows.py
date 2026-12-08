@@ -7,8 +7,11 @@ server that links back would otherwise ask in a circle. Lillecarl/pyterm#1100.
 
 The question is the `sql` command a client asks with, on a stream beside
 the link (`Peer.run_command`), so an owner answers it with no packet of
-its own. An owner too old to have a `server` column refuses it, and the
-refusal is what the caller shows.
+its own. It goes as this server's question, not a person's: an owner
+answers a person's command with a whole tree on every link, and a list
+read once a second made an owner send its tree to every peer as often.
+An owner too old to have a `server` column refuses it, and the refusal
+is what the caller shows.
 """
 
 from __future__ import annotations
@@ -52,7 +55,7 @@ async def rows_there[T: DataclassInstance](peer: Peer, table: str, kind: type[T]
     words = ["sql", "--json", "-n", "0", "SELECT * FROM %s WHERE server = ''" % (table,)]
     try:
         with anyio.fail_after(LINKED_WITHIN):
-            result = await peer.run_command(shlex.join(words), None, {})
+            result = await peer.run_command(shlex.join(words), None, {}, for_a_person=False)
     except TimeoutError:
         raise CommandException("no answer within %g seconds" % (LINKED_WITHIN,)) from None
     except (OSError, anyio.BrokenResourceError) as error:
