@@ -11,9 +11,10 @@ from __future__ import annotations
 import base64
 import math
 import socket
+import time
 from contextlib import suppress
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, cast
 
 import anyio
 from libpymux.connection import CommandResult, Reply, command_packet
@@ -61,6 +62,7 @@ from .files import Relays
 from .plugin_messages import PluginAsks, plugin_answer
 from .program import HOLD_FOR_FRESH, RemoteProgram
 from .rows import server_label
+from .traffic import Side, Traffic
 from .tree import MirrorTree
 from .tunnel import Tunnels
 
@@ -88,6 +90,14 @@ __all__ = ["RECORDING_PIECE", "Peer", "Peers", "Told"]
 #: The most of a recording's file one `recording` packet carries, so a
 #: long recording does not hold the link for one huge write.
 RECORDING_PIECE = 1 << 20
+
+
+class _Outgoing(NamedTuple):
+    "One packet for the owner, encoded: its kind, and when it was queued (`Traffic`)."
+
+    encoded: bytes
+    kind: str
+    at: float
 
 
 def _clipboard_write_of(packet: Message) -> ClipboardWrite | None:
@@ -416,6 +426,8 @@ class Peer:
         "error": Keep.DROPPED,
         "_send": Keep.DROPPED,
         "_receive": Keep.DROPPED,
+        # The server after an upgrade counts from nothing.
+        "traffic": Keep.DROPPED,
         "accepted": Keep.DROPPED,
         "version": Keep.DROPPED,
         "capabilities": Keep.DROPPED,
@@ -452,7 +464,9 @@ class Peer:
         self.connected = False
         #: Why the link went or never came, for the person to read.
         self.error: str | None = None
-        self._send, self._receive = anyio.create_memory_object_stream[bytes](math.inf)
+        self._send, self._receive = anyio.create_memory_object_stream[_Outgoing](math.inf)
+        #: What the link carried, by kind (`link_traffic`).
+        self.traffic = Traffic(address, Side.DIALLED)
         #: The link's stream while it is up, which a stream beside it starts from.
         self.stream: anyio.abc.ByteStream | None = None
         #: The owner said which versions of the link it speaks, and they meet ours.
@@ -540,7 +554,10 @@ class Peer:
 
     def send(self, packet: Message) -> None:
         if self.connected:
-            self._send.send_nowait(encode_json(packet))
+            encoded = encode_json(packet)
+            kind = str(packet.get(Field.CMD))
+            self.traffic.queued(kind, len(encoded))
+            self._send.send_nowait(_Outgoing(encoded, kind, time.monotonic()))
 
     def send_recording(self, files: list[Path]) -> None:
         """
@@ -784,7 +801,7 @@ class Peer:
 
     async def _hold(self, stream: anyio.abc.ByteStream) -> Exception | None:
         "Hold one link until it goes: why it went, or None when the owner refused it, so dialling again is no use."
-        self._send, self._receive = anyio.create_memory_object_stream[bytes](math.inf)
+        self._send, self._receive = anyio.create_memory_object_stream[_Outgoing](math.inf)
         self.accepted = False
         self.error = None
         self.restart = None
@@ -809,6 +826,7 @@ class Peer:
                         break
                     self.tree.pymux.peers.bytes_down += len(data)
                     for packet in reader.feed(data):
+                        self.traffic.received(packet.get(Field.CMD))
                         if self.accepted:
                             self._take(packet)
                             continue
@@ -852,9 +870,12 @@ class Peer:
     async def _write(self, stream: anyio.abc.ByteStream) -> None:
         # A send that fails ends the link the read loop is holding.
         with suppress(anyio.BrokenResourceError, anyio.ClosedResourceError):
-            async for encoded in self._receive:
-                await stream.send(encoded)
-                self.tree.pymux.peers.bytes_up += len(encoded)
+            async for outgoing in self._receive:
+                self.traffic.sent(outgoing.kind, len(outgoing.encoded))
+                await stream.send(outgoing.encoded)
+                self.tree.pymux.peers.bytes_up += len(outgoing.encoded)
+                waiting = self._receive.statistics().current_buffer_used
+                self.traffic.written(time.monotonic() - outgoing.at, waiting, None)
         await stream.aclose()
 
     async def _answer_log(self, packet: Message) -> None:

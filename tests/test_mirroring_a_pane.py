@@ -317,7 +317,7 @@ async def test_a_slow_link_holds_one_frame_and_sends_the_newest_page(pymux):
         for number in range(50):
             owner.feed_output("line %d of a program that writes fast\r\n" % number)
         source = source_of(connection)
-        assert sum(1 for entry, _compress in connection.peer._queue if entry is source) <= 1
+        assert sum(1 for queued in connection.peer._queue if queued.entry is source) <= 1
 
         await converge(client_end, sink, owner)
         owner.feed_output("live again")
@@ -357,7 +357,7 @@ async def test_a_slow_link_holds_one_tree_and_sends_the_newest(pymux):
             session.name = "renamed %d" % (number,)
             link.answer()
             await anyio.sleep(0.06)
-        assert sum(1 for entry, _compress in link._queue if entry is mirror_link._TREE_TURN) <= 1
+        assert sum(1 for queued in link._queue if queued.entry is mirror_link._TREE_TURN) <= 1
         flowing.set()
 
         trees = []

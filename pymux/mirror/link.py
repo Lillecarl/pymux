@@ -14,9 +14,10 @@ from __future__ import annotations
 
 import base64
 import socket
+import time
 from collections import deque
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Final
+from typing import TYPE_CHECKING, Any, ClassVar, Final, NamedTuple
 
 import anyio
 from libpymux.protocol import (
@@ -55,6 +56,7 @@ from .copying import place_of
 from .files import LinkFiles
 from .plugin_messages import PluginAsks, plugin_answer
 from .source import MirrorSource
+from .traffic import Side, Traffic
 from .tree import Tree, tree_of
 from .window_source import MirrorWindowSource
 
@@ -87,6 +89,19 @@ class _TreeTurn:
 _TREE_TURN: Final = _TreeTurn()
 
 
+class _Queued(NamedTuple):
+    """
+    One entry of a link's queue: a packet, or the mirror whose frame or
+    the tree that is built when its turn comes; whether the stream turns
+    to zstd after it; its kind; and when it went in.
+    """
+
+    entry: MirrorSource | _TreeTurn | bytes
+    compress_after: bool
+    kind: str
+    at: float
+
+
 def _key_profile(named: object) -> KeyProfile:
     "The profile a peer sent by field names; a field it did not name keeps the default's answer."
     fields = named if isinstance(named, dict) else {}
@@ -114,6 +129,7 @@ class PeerLink:
         "_tree_sent": Keep.DROPPED,
         "_answer_owed": Keep.DROPPED,
         "_tree_queued": Keep.DROPPED,
+        "traffic": Keep.DROPPED,
         "_program_status_sent": Keep.DROPPED,
         "host": Keep.DROPPED,
         "log_asks": Keep.DROPPED,
@@ -172,16 +188,16 @@ class PeerLink:
         self._tree_queued = False
         #: The version of each pane's records this peer was sent.
         self._program_status_sent: dict[PaneId, int] = {}
-        # Each packet, or the mirror whose frame or the tree that is built
-        # when its turn comes, and whether the stream turns to zstd after it.
-        self._queue: deque[tuple[MirrorSource | _TreeTurn | bytes, bool]] = deque()
+        self._queue: deque[_Queued] = deque()
         self._ready = anyio.Event()
+        #: What the link carried, by kind (`link_traffic`).
+        self.traffic = Traffic(host or "a peer", Side.SERVED)
 
         # The `wire` packet goes first in this queue, so nothing encoded
         # after the turn can be written before it.
         wire = choose(offered, connection.pipe_connection.can_compress)
         if wire is not None and connection.encode is encode_json:
-            self._queue.append((encode_json({Field.CMD: Packet.WIRE, Field.WIRE: wire}), wire == MSGPACK_ZSTD))
+            self._put(encode_json({Field.CMD: Packet.WIRE, Field.WIRE: wire}), Packet.WIRE, wire == MSGPACK_ZSTD)
             connection.encode = encode_msgpack
         # The peer checks this side's version against its own before it
         # reads anything else.
@@ -200,12 +216,16 @@ class PeerLink:
 
     def queue(self, packet: Message) -> None:
         "Encode a packet now and queue it behind the others."
-        self._queue.append((self.connection.encode(packet), False))
-        self._ready.set()
+        encoded = self.connection.encode(packet)
+        self.traffic.queued(packet.get(Field.CMD), len(encoded))
+        self._put(encoded, packet.get(Field.CMD))
 
     def queue_frame(self, source: MirrorSource) -> None:
         "Queue a frame of `source`, built when the writer reaches it."
-        self._queue.append((source, False))
+        self._put(source, Packet.MIRROR_FRAME)
+
+    def _put(self, entry: MirrorSource | _TreeTurn | bytes, kind: object, compress_after: bool = False) -> None:
+        self._queue.append(_Queued(entry, compress_after, str(kind), time.monotonic()))
         self._ready.set()
 
     async def ping(self) -> None:
@@ -224,16 +244,21 @@ class PeerLink:
                     await self._ready.wait()
                     self._ready = anyio.Event()
                     continue
-                entry, compress_after = self._queue.popleft()
+                queued = self._queue.popleft()
+                entry = queued.entry
                 if isinstance(entry, MirrorSource):
                     encoded = self._frame_of(entry)
-                elif entry is _TREE_TURN:
+                elif isinstance(entry, _TreeTurn):
                     encoded = self._tree_now()
                 else:
                     encoded = entry
                 if encoded is None:
                     continue
-                await self.connection.write_encoded(encoded, compress_after)
+                self.traffic.sent(queued.kind, len(encoded))
+                await self.connection.write_encoded(encoded, queued.compress_after)
+                self.traffic.written(
+                    time.monotonic() - queued.at, len(self._queue), self._queue[0].at if self._queue else None
+                )
         except BrokenPipeError:
             pass
         finally:
@@ -404,8 +429,7 @@ class PeerLink:
         while not self.connection.closed:
             if not self._tree_queued:
                 self._tree_queued = True
-                self._queue.append((_TREE_TURN, False))
-                self._ready.set()
+                self._put(_TREE_TURN, Packet.TREE)
             with anyio.move_on_after(TREE_EVERY):
                 await self._tree_changed.wait()
             self._tree_changed = anyio.Event()
@@ -489,6 +513,7 @@ class PeerLink:
             self.connection.pymux.terminals.sync_viewers()
 
     def handle(self, packet: Message) -> None:
+        self.traffic.received(packet.get(Field.CMD))
         _PACKETS.handle(self, packet)
 
     def _source_of(self, packet: Message) -> MirrorSource | None:

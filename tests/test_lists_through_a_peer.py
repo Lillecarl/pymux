@@ -16,6 +16,7 @@ from pymux.answer import Answer, current_answer
 from pymux.chooser import LISTS_LINKED_SERVERS
 from pymux.commands import CommandException, handle_command
 from pymux.enums import Chooser
+from pymux.mirror.traffic import Side, Traffic
 from pymux.query import SEEDS, ask
 
 __all__ = ["the_probe_does_not_leave_this_machine", "two_servers"]
@@ -153,6 +154,38 @@ async def test_sql_here_reads_the_jobs_there(two_servers):
 
     mine = await ask(peer, "SELECT server, id FROM jobs WHERE server = ''", {}, 0, 10)
     assert mine.rows == [("", 1)]
+
+
+async def test_link_traffic_reads_both_ends_of_the_link(two_servers):
+    "Each end counts what it sent by kind, and a question here reads the other end's counts too."
+    owner, peer, client = two_servers
+    await linked(owner, peer, client, on_the_mirror=True)
+
+    answer = await ask(peer, "SELECT server, side, direction, kind, packets, bytes FROM link_traffic", {}, 0, 100)
+    rows = {
+        (server, side, direction, kind): (packets, size) for server, side, direction, kind, packets, size in answer.rows
+    }
+    packets, size = rows[(owner.socket_name, "served", "sent", "tree")]
+    assert packets >= 1 and size > 0, rows
+    assert rows[("", "dialled", "received", "tree")][0] >= packets, rows
+    assert rows[("", "dialled", "sent", "watch")][1] > 0, rows
+
+    queues = await ask(peer, "SELECT server, side, waiting, longest_wait FROM link_queues ORDER BY server", {}, 0, 10)
+    assert [(server, side) for server, side, *_ in queues.rows] == [("", "dialled"), (owner.socket_name, "served")]
+
+
+def test_a_queue_that_holds_a_packet_too_long_says_what_filled_it(caplog):
+    traffic = Traffic("shitbox", Side.SERVED)
+    traffic.queued("tree", 90_000)
+    traffic.queued("mirror_key", 40)
+    traffic.written(0.2, 0, None)
+    assert "holds packets" not in caplog.text
+    traffic.written(3.0, 7, None)
+    assert "one waited 3.0 s, 7 wait behind it" in caplog.text
+    assert "tree 90000 bytes" in caplog.text
+    caplog.clear()
+    traffic.written(3.0, 7, None)
+    assert caplog.text == "", "said once per SAID_EVERY"
 
 
 async def test_reading_the_jobs_there_owes_no_tree(two_servers):

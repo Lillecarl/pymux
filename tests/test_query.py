@@ -44,6 +44,8 @@ async def test_a_question_sees_the_jobs_and_the_live_tables():
         "key_names",
         "forwards",
         "servers",
+        "link_traffic",
+        "link_queues",
         "collector",
         "collector_types",
     }

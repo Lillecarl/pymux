@@ -27,6 +27,7 @@ loop (Tab completion) reads this server's rows only. Lillecarl/pyterm#1100.
 from __future__ import annotations
 
 import gc
+import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
 from contextlib import nullcontext
@@ -44,6 +45,7 @@ from pymux import async_sqlite, introspect
 from .commands import CommandException
 from .log import logger
 from .mirror.rows import rows_there, server_label
+from .mirror.traffic import Traffic
 from .options.tables import LIVE_ROWS, SavedQueryRow, affinity
 
 if TYPE_CHECKING:
@@ -80,7 +82,7 @@ if not apsw.using_amalgamation or not apsw.apsw_version().startswith(apsw.sqlite
 #: What this server answers with. Agents read it with `PRAGMA
 #: user_version` and re-read the tables when it differs from what they
 #: were told. 21: `servers` lists the servers this one links to.
-SCHEMA_VERSION = 21
+SCHEMA_VERSION = 22
 
 #: The questions every boot starts with. A name an agent saves later
 #: replaces one of these for the rest of the boot; the next boot seeds
@@ -267,6 +269,43 @@ class ForwardView:
 
 
 @dataclass(frozen=True, slots=True)
+class LinkTrafficView:
+    """
+    What one link to another server carried of one kind of packet, since
+    the link started (`mirror.traffic`). `bytes` counts what this server
+    sent, encoded and before zstd; a received row has none, and the other
+    server's `sent` row has its bytes.
+    """
+
+    #: The server that counted it: `''` for this one, or a linked server's address.
+    server: str
+    #: The other end, as the counting server names it.
+    link: str
+    #: `dialled` when the counting server dialled the link, `served` when it owns what the other mirrors.
+    side: str
+    #: `sent` or `received`.
+    direction: str
+    kind: str
+    packets: int
+    bytes: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class LinkQueueView:
+    "How long a link's queue made packets wait (`mirror.traffic`)."
+
+    server: str
+    link: str
+    side: str
+    #: Packets waiting to be written, when the last one was.
+    waiting: int
+    #: Seconds the oldest of them has waited, or None when it is not known.
+    oldest_wait: float | None
+    #: The longest any packet waited, in seconds, since the link started.
+    longest_wait: float
+
+
+@dataclass(frozen=True, slots=True)
 class ServerView:
     "A server this one links to (`connect`), which `--server` can name."
 
@@ -422,6 +461,28 @@ def _servers(pymux: Pymux) -> Iterator[ServerView]:
         yield ServerView(address, server_label(peer), state)
 
 
+def _traffics(pymux: Pymux) -> list[Traffic]:
+    return [peer.traffic for peer in pymux.peers.by_address.values()] + [link.traffic for link in pymux.peer_links()]
+
+
+def _link_traffic(pymux: Pymux, server: object = None) -> Iterator[LinkTrafficView]:
+    if not _here(server):
+        return
+    for traffic in _traffics(pymux):
+        for (direction, kind), packets in sorted(traffic.packets.items()):
+            size = traffic.sizes.get((direction, kind)) if direction == "sent" else None
+            yield LinkTrafficView("", traffic.link, traffic.side.value, direction.value, kind, packets, size)
+
+
+def _link_queues(pymux: Pymux, server: object = None) -> Iterator[LinkQueueView]:
+    if not _here(server):
+        return
+    now = time.monotonic()
+    for traffic in _traffics(pymux):
+        oldest = None if traffic.oldest is None else now - traffic.oldest
+        yield LinkQueueView("", traffic.link, traffic.side.value, traffic.waiting, oldest, traffic.longest_wait)
+
+
 def _forwards(pymux: Pymux) -> Iterator[ForwardView]:
     held = [(client.client_id or "", client.forwards) for client in pymux._client_states]
     # A peer that forwards for this server is named where a client is. Lillecarl/pyterm#976.
@@ -509,6 +570,18 @@ def tables_of(pymux: Pymux) -> dict[tuple[str, str], Table]:
         ("main", "key_names"): Table(KeyNameView, partial(_key_names, pymux)),
         ("main", "forwards"): Table(ForwardView, partial(_forwards, pymux)),
         ("main", "servers"): Table(ServerView, partial(_servers, pymux)),
+        ("main", "link_traffic"): Table(
+            LinkTrafficView,
+            partial(_link_traffic, pymux),
+            ("server",),
+            partial(_linked, pymux, "link_traffic", LinkTrafficView),
+        ),
+        ("main", "link_queues"): Table(
+            LinkQueueView,
+            partial(_link_queues, pymux),
+            ("server",),
+            partial(_linked, pymux, "link_queues", LinkQueueView),
+        ),
         ("main", "collector"): Table(CollectorView, partial(_collector, pymux)),
         ("main", "collector_types"): Table(CollectorTypeView, partial(_collector_types, pymux)),
     }
