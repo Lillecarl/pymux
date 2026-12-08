@@ -16,7 +16,7 @@ import base64
 import socket
 from collections import deque
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, Final
 
 import anyio
 from libpymux.protocol import (
@@ -80,6 +80,13 @@ TREE_SETTLE = 0.05
 TREE_EVERY = 2.0
 
 
+class _TreeTurn:
+    "Where the tree goes in a link's queue: built when the writer reaches it."
+
+
+_TREE_TURN: Final = _TreeTurn()
+
+
 def _key_profile(named: object) -> KeyProfile:
     "The profile a peer sent by field names; a field it did not name keeps the default's answer."
     fields = named if isinstance(named, dict) else {}
@@ -106,6 +113,7 @@ class PeerLink:
         "_tree_changed": Keep.DROPPED,
         "_tree_sent": Keep.DROPPED,
         "_answer_owed": Keep.DROPPED,
+        "_tree_queued": Keep.DROPPED,
         "_program_status_sent": Keep.DROPPED,
         "host": Keep.DROPPED,
         "log_asks": Keep.DROPPED,
@@ -160,11 +168,13 @@ class PeerLink:
         self._tree_changed = anyio.Event()
         self._tree_sent: tuple[Tree, list[tuple[int, int, int]]] | None = None
         self._answer_owed = False
+        # The queue holds the tree's turn (`_send_trees`).
+        self._tree_queued = False
         #: The version of each pane's records this peer was sent.
         self._program_status_sent: dict[PaneId, int] = {}
-        # Each packet, or the mirror whose frame is built when its turn
-        # comes, and whether the stream turns to zstd after it.
-        self._queue: deque[tuple[MirrorSource | bytes, bool]] = deque()
+        # Each packet, or the mirror whose frame or the tree that is built
+        # when its turn comes, and whether the stream turns to zstd after it.
+        self._queue: deque[tuple[MirrorSource | _TreeTurn | bytes, bool]] = deque()
         self._ready = anyio.Event()
 
         # The `wire` packet goes first in this queue, so nothing encoded
@@ -217,10 +227,12 @@ class PeerLink:
                 entry, compress_after = self._queue.popleft()
                 if isinstance(entry, MirrorSource):
                     encoded = self._frame_of(entry)
-                    if encoded is None:
-                        continue
+                elif entry is _TREE_TURN:
+                    encoded = self._tree_now()
                 else:
                     encoded = entry
+                if encoded is None:
+                    continue
                 await self.connection.write_encoded(encoded, compress_after)
         except BrokenPipeError:
             pass
@@ -382,41 +394,56 @@ class PeerLink:
         self._tree_changed.set()
 
     async def _send_trees(self) -> None:
-        "Send the tree, and again after each change to it, until the connection goes."
-        pymux = self.connection.pymux
-        server = socket.gethostname().partition(".")[0]
+        """
+        Send the tree, and again after each change to it, until the
+        connection goes. **The queue holds one turn for the tree, never
+        a tree**: the writer builds it when the turn comes, so a link
+        slower than the changes carries the newest tree and no backlog
+        of old ones, and a key behind them waits for one tree at most.
+        """
         while not self.connection.closed:
-            tree = tree_of(pymux)
-            owed, self._answer_owed = self._answer_owed, False
-            # The size each window has here, which the peer lays it out
-            # at. A peer of an older build ignores it. Lillecarl/pyterm#932.
-            sizes = sorted(
-                {
-                    (int(window.window_id), size.rows, size.columns)
-                    for session in pymux.sessions
-                    for window in session.arrangement.windows
-                    for size in (pymux.planes.size(window),)
-                }
-            )
-            if owed or (tree, sizes) != self._tree_sent:
-                self._size_the_panes()
-                self._tree_sent = (tree, sizes)
-                self.queue(
-                    {
-                        Field.CMD: Packet.TREE,
-                        Field.SERVER: server,
-                        Field.SERVER_ID: pymux.server_id,
-                        Field.ROWS: tree,
-                        Field.SIZES: [list(size) for size in sizes],
-                    }
-                )
-                # After the tree, so the peer has the panes to put them on.
-                for pane in list(pymux.panes_by_id.values()):
-                    self.send_program_status(pane)
+            if not self._tree_queued:
+                self._tree_queued = True
+                self._queue.append((_TREE_TURN, False))
+                self._ready.set()
             with anyio.move_on_after(TREE_EVERY):
                 await self._tree_changed.wait()
             self._tree_changed = anyio.Event()
             await anyio.sleep(TREE_SETTLE)
+
+    def _tree_now(self) -> bytes | None:
+        "The tree the writer sends at its turn, or None when the peer has it and owes no answer."
+        self._tree_queued = False
+        pymux = self.connection.pymux
+        tree = tree_of(pymux)
+        owed, self._answer_owed = self._answer_owed, False
+        # The size each window has here, which the peer lays it out at.
+        # A peer of an older build ignores it. Lillecarl/pyterm#932.
+        sizes = sorted(
+            {
+                (int(window.window_id), size.rows, size.columns)
+                for session in pymux.sessions
+                for window in session.arrangement.windows
+                for size in (pymux.planes.size(window),)
+            }
+        )
+        if not owed and (tree, sizes) == self._tree_sent:
+            return None
+        self._size_the_panes()
+        self._tree_sent = (tree, sizes)
+        encoded = self.connection.encode(
+            {
+                Field.CMD: Packet.TREE,
+                Field.SERVER: socket.gethostname().partition(".")[0],
+                Field.SERVER_ID: pymux.server_id,
+                Field.ROWS: tree,
+                Field.SIZES: [list(size) for size in sizes],
+            }
+        )
+        # Queued now, so they go after the tree, which has the panes to put them on.
+        for pane in list(pymux.panes_by_id.values()):
+            self.send_program_status(pane)
+        return encoded
 
     def close(self) -> None:
         for source in self.sources.values():

@@ -34,6 +34,7 @@ from pymux.answer import Answer, current_answer
 from pymux.commands.send_keys import send_keys
 from pymux.connection.server import ServerConnection
 from pymux.core.main import Pymux
+from pymux.mirror import link as mirror_link
 from pymux.mirror.peer import Peer
 from pymux.mirror.sink import MirrorSink
 from pymux.pipes.memory import connect_in_memory
@@ -322,6 +323,51 @@ async def test_a_slow_link_holds_one_frame_and_sends_the_newest_page(pymux):
         owner.feed_output("live again")
         await converge(client_end, sink, owner)
 
+        pymux.stop()
+
+
+async def test_a_slow_link_holds_one_tree_and_sends_the_newest(pymux):
+    """
+    A link slower than the trees owed on it carries the newest tree, not
+    a backlog of old ones a key would wait behind. An owner that queued a
+    tree for each command a peer ran made keys there wait seconds.
+    """
+    pane, _owner = the_control(pymux)
+
+    async with pymux.running():
+        connection, client_end = open_link(pymux, pane)
+        client_end.write_nowait(encode_json({Field.CMD: Packet.WATCH}))
+        link = connection.peer
+        with fair_anyio.fail_after(5):
+            while link is None or not link.watching:
+                await anyio.sleep(0.01)
+                link = connection.peer
+
+        # The wire takes nothing while these go in.
+        flowing = anyio.Event()
+        write_encoded = connection.write_encoded
+
+        async def stalled(encoded, compress_after=False):
+            await flowing.wait()
+            await write_encoded(encoded, compress_after)
+
+        connection.write_encoded = stalled
+        (session,) = pymux.sessions
+        for number in range(20):
+            session.name = "renamed %d" % (number,)
+            link.answer()
+            await anyio.sleep(0.06)
+        assert sum(1 for entry, _compress in link._queue if entry is mirror_link._TREE_TURN) <= 1
+        flowing.set()
+
+        trees = []
+        with fair_anyio.fail_after(5):
+            while not trees or trees[-1] != ["renamed 19"]:
+                packet = await client_end.read()
+                if packet.get(Field.CMD) == Packet.TREE:
+                    trees.append([row["session_name"] for row in packet[Field.ROWS]["sessions"]])
+        # The one the writer held when the wire stopped, and the newest.
+        assert len(trees) <= 3, trees
         pymux.stop()
 
 
