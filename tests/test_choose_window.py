@@ -746,7 +746,7 @@ async def test_enter_puts_the_window_down_and_keeps_it():
         fire(state, "h")
         fire(state, "enter")
 
-        assert state.chooser is None and not state.chooser_carrying
+        assert state.chooser is None and state.chooser_carried is None
         assert pymux.arrangement.windows == [*rest, moving, before]
         assert here(pymux, state) is moving
 

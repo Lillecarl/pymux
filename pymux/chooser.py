@@ -162,7 +162,7 @@ class ChooserView:
         state.choose_window_filter.reset()
         state.choose_window_index = windows.index(active) if active in windows else 0
         state.choose_window_along = None
-        state.chooser_carrying = False
+        state.chooser_carried = None
         self._window_bar()
         assert self._bar_rows is not None
         get_app().layout.focus(self._bar_rows)
@@ -341,7 +341,7 @@ class ChooserView:
     def toggle_carry(self) -> None:
         "Space: pick up the window the point is on, or put it down."
         state = self.client_state
-        state.chooser_carrying = not state.chooser_carrying and self.pointed() is not None
+        state.chooser_carried = self.pointed() if state.chooser_carried is None else None
 
     def carry_along(self, step: int) -> None:
         """
@@ -352,6 +352,11 @@ class ChooserView:
         into the next one: to the front of it going right, to the end
         going left. The ends do not roll over, because a window that
         jumps from last to first moves further than one step.
+
+        Each move is a command, so a mirrored session's owner makes it
+        and its tree brings the order back. Within a session it says
+        one step and not the neighbour, so the owner counts from its own
+        order: two quick steps move two places before a tree arrives.
         """
         window = self.pointed()
         matches = self.chooser_matches()
@@ -366,13 +371,14 @@ class ChooserView:
         if src is None or dst is None:
             return
         if src is dst:
-            src.arrangement.swap_window(window, neighbour)
+            self._run(["swap-window", "-d", "-s", "@%d" % (window.window_id,), "-t", "%+d" % (step,)])
         elif self._may_leave(src):
-            index = None
+            words = ["move-window", "-d", "-s", "@%d" % (window.window_id,)]
             if step > 0:
-                index = neighbour.index
-                dst.arrangement.make_room_at(index)
-            src.arrangement.move_window_to(window, dst.arrangement, index)
+                words += ["-b", "-t", "$%d:%d" % (dst.session_id, neighbour.index)]
+            else:
+                words += ["-t", "$%d:" % (dst.session_id,)]
+            self._run(words)
         self._point_at_carried(window)
 
     def carry_to_session(self, step: int) -> None:
@@ -385,8 +391,14 @@ class ChooserView:
         if src is None or not 0 <= sessions.index(src) + step < len(sessions):
             return
         if self._may_leave(src):
-            src.arrangement.move_window_to(window, sessions[sessions.index(src) + step].arrangement)
+            dst = sessions[sessions.index(src) + step]
+            self._run(["move-window", "-d", "-s", "@%d" % (window.window_id,), "-t", "$%d:" % (dst.session_id,)])
         self._point_at_carried(window)
+
+    def _run(self, words: list[str]) -> None:
+        "Run a carry's move as the command it is, from the chooser."
+        with started_by(Origin.CHOOSER):
+            self.pymux.handle_command(shlex.join(words))
 
     def _may_leave(self, session: Session) -> bool:
         """
@@ -403,7 +415,7 @@ class ChooserView:
         matches = self.chooser_matches()
         if window not in matches:
             # A search on the session name the window just left.
-            self.client_state.chooser_carrying = False
+            self.client_state.chooser_carried = None
             return
         self.client_state.choose_window_index = matches.index(window)
         self.client_state.choose_window_along = None
@@ -429,7 +441,7 @@ class ChooserView:
 
         state.chooser = None
         state.chooser_return_to = None
-        state.chooser_carrying = False
+        state.chooser_carried = None
 
         if restore and going_back is not None:
             session, window = going_back
@@ -547,7 +559,16 @@ class ChooserView:
         ]
 
     def _pointed_index(self, count: int) -> int:
-        "The row the point is on, among `count`, kept inside the list."
+        """
+        The row the point is on, among `count`, kept inside the list. A
+        carried window holds the point wherever the order puts it: the
+        tree of a mirrored session reorders the bar after the owner moved it.
+        """
+        carried = self.client_state.chooser_carried
+        if carried is not None:
+            matches = self.chooser_matches()
+            if carried in matches:
+                return matches.index(carried)
         return min(self.client_state.choose_window_index, count - 1)
 
     def pointed(self):
@@ -1097,7 +1118,7 @@ class ChooserView:
 
         chosen = self._pointed_index(len(entries))
         selected = "class:chooser.selected"
-        if self.client_state.chooser_carrying:
+        if self.client_state.chooser_carried is not None:
             selected += " class:chooser.carried"
 
         tokens: StyleAndTextTuples = []

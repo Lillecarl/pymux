@@ -594,7 +594,7 @@ class PymuxKeyBindings:
         @Condition
         def carrying() -> bool:
             state = self.pymux.get_client_state()
-            return state.chooser is Chooser.WINDOW and state.chooser_carrying
+            return state.chooser is Chooser.WINDOW and state.chooser_carried is not None
 
         @kb.add("space", filter=window_bar & ~chooser_search_focused)
         @_noted(self.pymux, "chooser-carry")

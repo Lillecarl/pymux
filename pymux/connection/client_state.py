@@ -67,6 +67,7 @@ if TYPE_CHECKING:
     from prompt_toolkit.output import ColorDepth, Output
 
     from ..core.main import Pymux
+    from ..core.window_tree import Window
     from ..graphics.window_frames import WindowView
     from ..jobs.listed import ListedJob
     from ..layout.border_drag import BorderDrag
@@ -191,7 +192,7 @@ class ClientState:
         "chooser": Keep.SAVED,
         "choose_window_index": Keep.SAVED,
         "choose_window_along": Keep.DROPPED,
-        "chooser_carrying": Keep.DROPPED,
+        "chooser_carried": Keep.DROPPED,
         # Asked again when the chooser opens.
         "chooser_linked": Keep.DROPPED,
         "chooser_unanswered": Keep.DROPPED,
@@ -411,8 +412,8 @@ class ClientState:
         self.choose_window_along: int | None = None
         #: Space in the window chooser picks up the window the point is
         #: on; while it is held, the walking keys move the window and
-        #: the point goes with it.
-        self.chooser_carrying = False
+        #: the point goes with it, wherever the order puts it.
+        self.chooser_carried: Window | None = None
         #: The rows of the servers this one links to, for a chooser of
         #: what a server holds, as they answered when it opened, and the
         #: servers that did not answer. Lillecarl/pyterm#1100.
