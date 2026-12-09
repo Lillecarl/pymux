@@ -58,6 +58,31 @@ async def test_relative_target_counts_from_active_window():
             assert pymux.arrangement.get_active_window() is second
 
 
+async def test_a_relative_target_steps_over_a_gap_in_the_indexes():
+    "tmux's `+1` is the next window, not the next index."
+    async with create_session() as (pymux, state):
+        with set_app(state.app):
+            await run_as(pymux, state, "new-window")
+            first, second, third = pymux.arrangement.windows
+            await run_as(pymux, state, "kill-window -t @%d" % (second.window_id,))
+
+            await run_as(pymux, state, "swap-window -d -s @%d -t +1" % (first.window_id,))
+
+            assert pymux.arrangement.windows == [third, first]
+
+
+async def test_s_names_the_window_to_swap():
+    async with create_session() as (pymux, state):
+        with set_app(state.app):
+            await run_as(pymux, state, "new-window")  # index 3, and it is active
+            first, second, third = pymux.arrangement.windows
+
+            await run_as(pymux, state, "swap-window -d -s @%d -t @%d" % (first.window_id, second.window_id))
+
+            assert pymux.arrangement.windows == [second, first, third]
+            assert pymux.arrangement.get_active_window() is third
+
+
 async def test_swap_with_itself_does_nothing():
     async with create_session() as (pymux, state):
         with set_app(state.app):

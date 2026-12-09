@@ -65,7 +65,13 @@ def forwarded(
     names a client or a job: those are this server's, and the owner has
     no name for them.
     """
-    crossing = {dest: kind for dest, kind in declared.items() if kind.crosses}
+    # A relative window, `+1`, counts from another target, which says
+    # where: it goes to the owner as typed.
+    crossing = {
+        dest: kind
+        for dest, kind in declared.items()
+        if kind.crosses and not (kind is Target.WINDOW and _relative(getattr(namespace, dest, None)))
+    }
     named: list[tuple[str, Target, object, Session]] = []
     for dest, kind in crossing.items():
         value = getattr(namespace, dest, None)
@@ -130,6 +136,11 @@ def to_the_owner(pymux: Pymux, namespace: argparse.Namespace) -> Coroutine[Any, 
     _parser, subparsers = parser_tree()
     declared = targets_of(subparsers.choices[namespace._command])
     return forwarded(pymux, namespace._command, namespace._arguments, namespace, declared)
+
+
+def _relative(value: object) -> bool:
+    "Whether a window target counts from another window, as `+1` and `-1` do."
+    return isinstance(value, str) and value.startswith(("+", "-"))
 
 
 def _without_server(arguments: list[str]) -> list[str]:
