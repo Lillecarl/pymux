@@ -4,6 +4,7 @@ import argparse
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from pymux.connection.client_state import ClientState
     from pymux.core.main import Pymux
 
 
@@ -24,6 +25,30 @@ DEFAULT_FORMAT = (
     "[#{client_width}x#{client_height} #{client_termname}]"
     "#{?client_flags, (}#{client_flags}#{?client_flags,)}"
 )
+
+
+def attached(pymux: Pymux) -> list[ClientState]:
+    "The clients a person sits at, without those a socket command runs under."
+    return [client for client in pymux.clients if client.session is not None and not client.temporary]
+
+
+def client_line(pymux: Pymux, client: ClientState) -> str:
+    "What `list-clients` says of a client, in its own format."
+    session = client.session
+    window = session.arrangement.get_active_window() if session is not None else None
+    return format_pymux_string(
+        pymux,
+        DEFAULT_FORMAT,
+        window=window,
+        pane=window.active_pane if window is not None else None,
+        session=session,
+        client=client,
+    )
+
+
+def client_name(pymux: Pymux, client: ClientState) -> str:
+    "The name `detach-client -t` takes for a client: the first word of its line."
+    return format_pymux_string(pymux, "#{client_name}", client=client)
 
 
 def list_clients(pymux: Pymux, args: argparse.Namespace) -> None:

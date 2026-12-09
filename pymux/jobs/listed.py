@@ -11,12 +11,9 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING
 
-import anyio
-
-from ..commands import CommandException
-from ..mirror.rows import rows_there, server_label
+from ..mirror.rows import Unanswered, from_every_linked, rows_there, server_label
 from ..query import JobTagView, JobView
 from .job import describe
 
@@ -27,7 +24,6 @@ if TYPE_CHECKING:
 
 __all__ = [
     "ListedJob",
-    "Unanswered",
     "listed_here",
     "listed_line",
     "listed_there",
@@ -63,13 +59,6 @@ class ListedJob:
     def age(self) -> float:
         "How long the job ran, or has run, by the clock of the server that runs it."
         return (self.finished or time.time()) - self.started
-
-
-class Unanswered(NamedTuple):
-    "A linked server that left a list, and why."
-
-    label: str
-    why: str
 
 
 def _listed(view: JobView, label: str, tags: Tags) -> ListedJob:
@@ -119,19 +108,7 @@ async def _listed_by(peer: Peer) -> list[ListedJob]:
 
 async def listed_there(pymux: Pymux) -> tuple[list[ListedJob], list[Unanswered]]:
     "The jobs of every linked server, and the servers that did not answer."
-    found: list[ListedJob] = []
-    unanswered: list[Unanswered] = []
-
-    async def one(peer: Peer) -> None:
-        try:
-            found.extend(await _listed_by(peer))
-        except CommandException as error:
-            unanswered.append(Unanswered(server_label(peer), error.message))
-
-    async with anyio.create_task_group() as tasks:
-        for peer in pymux.peers.by_address.values():
-            tasks.start_soon(one, peer)
-    return found, sorted(unanswered)
+    return await from_every_linked(pymux.peers.by_address.values(), _listed_by)
 
 
 def newest_first(rows: list[ListedJob]) -> list[ListedJob]:

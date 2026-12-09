@@ -29,7 +29,7 @@ async def test_the_chooser_lists_the_attached_clients():
         run_at(here, "choose-client")
 
         assert here.chooser is Chooser.CLIENT
-        assert here.layout_manager.chooser.chooser_matches() == [here, there]
+        assert [row.state for row in here.layout_manager.chooser.chooser_matches()] == [here, there]
 
 
 async def test_choosing_a_client_detaches_it_and_keeps_this_one():
@@ -42,7 +42,7 @@ async def test_choosing_a_client_detaches_it_and_keeps_this_one():
         chooser = here.layout_manager.chooser
         here.choose_window_index = 1
         with set_app(here.app):
-            assert chooser.pointed() is there
+            assert chooser.pointed().state is there
             chooser.choose_pointed()
 
         assert pymux.clients == [here]

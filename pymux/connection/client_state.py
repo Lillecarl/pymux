@@ -68,10 +68,12 @@ if TYPE_CHECKING:
 
     from ..core.main import Pymux
     from ..graphics.window_frames import WindowView
-    from ..jobs.listed import ListedJob, Unanswered
+    from ..jobs.listed import ListedJob
     from ..layout.border_drag import BorderDrag
+    from ..mirror.rows import Unanswered
     from ..url_mode import UrlMode
     from .client import ClientRole
+    from .listed_clients import ListedClient
 
 __all__ = ["BEHIND_INTERVAL", "ClientState", "PaneCursor"]
 
@@ -414,7 +416,7 @@ class ClientState:
         #: The rows of the servers this one links to, for a chooser of
         #: what a server holds, as they answered when it opened, and the
         #: servers that did not answer. Lillecarl/pyterm#1100.
-        self.chooser_linked: list[ListedJob] = []
+        self.chooser_linked: list[ListedJob | ListedClient] = []
         self.chooser_unanswered: list[Unanswered] = []
 
         #: Where Escape puts this client back, as (session, window).

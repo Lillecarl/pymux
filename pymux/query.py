@@ -43,6 +43,7 @@ import apsw.ext
 from pymux import async_sqlite, introspect
 
 from .commands import CommandException
+from .commands.list_clients import attached, client_line, client_name
 from .log import logger
 from .mirror.rows import rows_there, server_label
 from .mirror.traffic import Traffic
@@ -82,7 +83,7 @@ if not apsw.using_amalgamation or not apsw.apsw_version().startswith(apsw.sqlite
 #: What this server answers with. Agents read it with `PRAGMA
 #: user_version` and re-read the tables when it differs from what they
 #: were told. 21: `servers` lists the servers this one links to.
-SCHEMA_VERSION = 22
+SCHEMA_VERSION = 23
 
 #: The questions every boot starts with. A name an agent saves later
 #: replaces one of these for the rest of the boot; the next boot seeds
@@ -306,6 +307,18 @@ class LinkQueueView:
 
 
 @dataclass(frozen=True, slots=True)
+class AttachedClientView:
+    "A person's client attached to a server, as `list-clients` and prefix D show it."
+
+    #: `''` for this server, or a linked server's address.
+    server: str
+    #: What `detach-client -t` takes there.
+    name: str
+    #: `list-clients`'s line of it.
+    line: str
+
+
+@dataclass(frozen=True, slots=True)
 class ServerView:
     "A server this one links to (`connect`), which `--server` can name."
 
@@ -455,6 +468,13 @@ def _key_names(pymux: Pymux) -> Iterator[KeyNameView]:
         yield KeyNameView(name, says, kind.value)
 
 
+def _attached_clients(pymux: Pymux, server: object = None) -> Iterator[AttachedClientView]:
+    if not _here(server):
+        return
+    for client in attached(pymux):
+        yield AttachedClientView("", client_name(pymux, client), client_line(pymux, client))
+
+
 def _servers(pymux: Pymux) -> Iterator[ServerView]:
     for address, peer in pymux.peers.by_address.items():
         state = "linked" if peer.connected and peer.accepted else peer.error or "linking"
@@ -570,6 +590,12 @@ def tables_of(pymux: Pymux) -> dict[tuple[str, str], Table]:
         ("main", "key_names"): Table(KeyNameView, partial(_key_names, pymux)),
         ("main", "forwards"): Table(ForwardView, partial(_forwards, pymux)),
         ("main", "servers"): Table(ServerView, partial(_servers, pymux)),
+        ("main", "attached_clients"): Table(
+            AttachedClientView,
+            partial(_attached_clients, pymux),
+            ("server",),
+            partial(_linked, pymux, "attached_clients", AttachedClientView),
+        ),
         ("main", "link_traffic"): Table(
             LinkTrafficView,
             partial(_link_traffic, pymux),

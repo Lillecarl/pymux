@@ -19,29 +19,55 @@ from __future__ import annotations
 import json
 import shlex
 from dataclasses import fields
-from typing import TYPE_CHECKING, Any, Final, cast
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
 import anyio
 
 from ..commands import CommandException
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable, Iterable
 
     from _typeshed import DataclassInstance
 
     from .peer import Peer
 
-__all__ = ["LINKED_WITHIN", "rows_there", "server_label"]
+__all__ = ["LINKED_WITHIN", "Unanswered", "from_every_linked", "rows_there", "server_label"]
 
 #: Seconds a linked server has to answer one question. A list shows
 #: without the server that did not, and says so.
 LINKED_WITHIN: Final = 5.0
 
 
+class Unanswered(NamedTuple):
+    "A linked server that left a list, and why."
+
+    label: str
+    why: str
+
+
 def server_label(peer: Peer) -> str:
     "What a person reads as the name of a linked server."
     return peer.server or peer.address
+
+
+async def from_every_linked[T](
+    peers: Iterable[Peer], ask: Callable[[Peer], Awaitable[list[T]]]
+) -> tuple[list[T], list[Unanswered]]:
+    "What `ask` gives of every linked server at once, and the servers that did not answer."
+    found: list[T] = []
+    unanswered: list[Unanswered] = []
+
+    async def one(peer: Peer) -> None:
+        try:
+            found.extend(await ask(peer))
+        except CommandException as error:
+            unanswered.append(Unanswered(server_label(peer), error.message))
+
+    async with anyio.create_task_group() as tasks:
+        for peer in peers:
+            tasks.start_soon(one, peer)
+    return found, sorted(unanswered)
 
 
 async def rows_there[T: DataclassInstance](peer: Peer, table: str, kind: type[T]) -> list[T]:

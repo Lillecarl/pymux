@@ -40,7 +40,7 @@ from .layout.boxes import BOX_BOTTOM, BOX_TOP, PALETTE_HEADER
 if TYPE_CHECKING:
     from prompt_toolkit.layout.controls import BufferControl, NotImplementedOrNone
 
-    from pymux.connection.client_state import ClientState
+    from pymux.connection.listed_clients import ListedClient
     from pymux.core.main import Pymux
     from pymux.core.session import Session
     from pymux.ids import PaneId
@@ -54,7 +54,7 @@ __all__ = ["LISTS_LINKED_SERVERS", "ChooserView"]
 #: The kinds whose rows come from every server this one links to as
 #: well, each row naming its server. The window chooser lists mirrored
 #: sessions already, since the tree brings them. Lillecarl/pyterm#1100.
-LISTS_LINKED_SERVERS: Final = frozenset({Chooser.JOB})
+LISTS_LINKED_SERVERS: Final = frozenset({Chooser.JOB, Chooser.CLIENT})
 
 
 def option_value_of(pymux: Pymux, name: str) -> str:
@@ -456,6 +456,8 @@ class ChooserView:
           pointed job in this session's overlay, read-only; `o` opens
           it as a pane in a new window, and `t` runs its command again
           in a new window. Lillecarl/pyterm#530.
+        - `CLIENT`, the clients attached here and to every linked
+          server. Enter or `d` detaches the pointed one, on its server.
 
         Escape closes, and there is nothing to put back: a box
         previews nothing.
@@ -472,15 +474,22 @@ class ChooserView:
         state.chooser_unanswered = []
         get_app().layout.focus(self.chooser_rows_control())
         if kind in LISTS_LINKED_SERVERS and self.pymux.peers.by_address:
-            self.pymux.spawn_command(self._ask_linked_jobs())
+            self.pymux.spawn_command(self._ask_linked(kind))
 
-    async def _ask_linked_jobs(self) -> None:
-        "Bring the jobs of the linked servers into the chooser, as they answer."
+    async def _ask_linked(self, kind: Chooser) -> None:
+        "Bring the rows of the linked servers into the chooser, as they answer."
+        from pymux.connection.listed_clients import clients_there
         from pymux.jobs.listed import listed_there
 
         state = self.client_state
-        found, unanswered = await listed_there(self.pymux)
-        if state.chooser is not Chooser.JOB:
+        found: list[ListedJob | ListedClient] = []
+        if kind is Chooser.CLIENT:
+            clients, unanswered = await clients_there(self.pymux)
+            found.extend(clients)
+        else:
+            jobs, unanswered = await listed_there(self.pymux)
+            found.extend(jobs)
+        if state.chooser is not kind:
             return
         state.chooser_linked = found
         state.chooser_unanswered = unanswered
@@ -508,17 +517,21 @@ class ChooserView:
 
             return rows_of(self.pymux, self.pymux.notification_center.notifications(), text)
         if kind is Chooser.JOB:
-            from pymux.jobs.listed import listed_here, newest_first
+            from pymux.jobs.listed import ListedJob, listed_here, newest_first
 
-            jobs = newest_first(listed_here(self.pymux) + self.client_state.chooser_linked)
+            linked_jobs = [row for row in self.client_state.chooser_linked if isinstance(row, ListedJob)]
+            jobs = newest_first(listed_here(self.pymux) + linked_jobs)
             if not text:
                 return jobs
             return [job for job in jobs if text in _job_line(job).lower()]
         if kind is Chooser.CLIENT:
-            clients = [client for client in self.pymux.clients if client.session is not None and not client.temporary]
+            from pymux.connection.listed_clients import ListedClient, clients_here
+
+            linked = [row for row in self.client_state.chooser_linked if isinstance(row, ListedClient)]
+            clients = clients_here(self.pymux) + linked
             if not text:
                 return clients
-            return [client for client in clients if text in self._client_line(client).lower()]
+            return [client for client in clients if text in client.shown().lower()]
         if kind is Chooser.BUFFER:
             buffers = self.pymux.named_buffers
             if not text:
@@ -707,57 +720,49 @@ class ChooserView:
     def choose_pointed_client(self) -> None:
         """
         Detach the pointed client, this one too when it is the one
-        pointed at. A read-only client detaches only itself.
+        pointed at. A read-only client detaches only itself. A client of
+        a linked server detaches there, with `detach-client -t` run as
+        that server's own command.
         """
         from pymux.commands import CommandException, not_past_this_client
         from pymux.commands.detach_client import detach
+        from pymux.mirror.forward import run_there
 
-        client = self.pointed() if self.client_state.chooser is Chooser.CLIENT else None
+        row = self.pointed() if self.client_state.chooser is Chooser.CLIENT else None
         self.client_state.chooser = None
-        if client is None:
+        if row is None:
             return
         try:
-            not_past_this_client(self.pymux, client is not self.client_state)
+            not_past_this_client(self.pymux, row.state is not self.client_state)
+            if row.state is None:
+                self.pymux.spawn_command(run_there(self.pymux, "detach-client", ["-t", row.name], row.server))
+                return
         except CommandException as error:
             self.client_state.message = str(error)
             return
-        detach(self.pymux, client)
+        detach(self.pymux, row.state)
         self.pymux.invalidate(Woke.CLIENT_DETACHED)
 
-    def _client_line(self, client: ClientState) -> str:
-        "What `list-clients` says of a client."
-        from pymux.commands.list_clients import DEFAULT_FORMAT
-        from pymux.format import format_pymux_string
-
-        session = client.session
-        window = session.arrangement.get_active_window() if session is not None else None
-        return format_pymux_string(
-            self.pymux,
-            DEFAULT_FORMAT,
-            window=window,
-            pane=window.active_pane if window is not None else None,
-            session=session,
-            client=client,
-        )
-
     def _choose_client_tokens(self) -> StyleAndTextTuples:
-        "The attached clients, one `list-clients` line each; this one says so."
+        "The attached clients, one `list-clients` line each, here and on every linked server; this one says so."
         matches = self.chooser_matches()
+        tokens: StyleAndTextTuples = []
         if not matches:
-            return [("class:chooser.hint", " No client matches. ")]
+            tokens.append(("class:chooser.hint", " No client matches. \n"))
 
         chosen = self._pointed_index(len(matches))
-        tokens: StyleAndTextTuples = []
-        for i, client in enumerate(matches):
+        for i, row in enumerate(matches):
             style = "class:chooser.selected" if i == chosen else "class:commandpalette"
-            mine = " (this client)" if client is self.client_state else ""
+            mine = " (this client)" if row.state is self.client_state else ""
             tokens.append(
                 (
                     style,
-                    "%s%s%s\n" % ("> " if i == chosen else "  ", self._client_line(client), mine),
+                    "%s%s%s\n" % ("> " if i == chosen else "  ", row.shown(), mine),
                     self._create_chooser_click_handler(i),
                 )
             )
+        for unanswered in self.client_state.chooser_unanswered:
+            tokens.append(("class:chooser.hint", "  %s: %s\n" % unanswered))
         return tokens
 
     def _choose_job_tokens(self) -> StyleAndTextTuples:

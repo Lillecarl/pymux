@@ -7,9 +7,17 @@ Lillecarl/pyterm#1099, Lillecarl/pyterm#1100.
 
 from __future__ import annotations
 
+import contextlib
+import io
+
 import anyio
 import pytest
 from prompt_toolkit.application.current import set_app
+from prompt_toolkit.data_structures import Size
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import ColorDepth
+from prompt_toolkit.output.vt100 import Vt100_Output
+from session import Client
 from test_a_server_mirrors_a_server import run_as, shown_here, the_probe_does_not_leave_this_machine, two_servers, until
 
 from pymux.answer import Answer, current_answer
@@ -25,7 +33,7 @@ SEED = {name: sql for name, sql, _description in SEEDS}
 
 #: The kinds of chooser that list this server's rows alone. It only
 #: shrinks: a kind leaves it when its rows come from every linked server.
-STILL_THIS_SERVERS = {Chooser.BUFFER, Chooser.OPTIONS, Chooser.NOTIFICATIONS, Chooser.CLIENT}
+STILL_THIS_SERVERS = {Chooser.BUFFER, Chooser.OPTIONS, Chooser.NOTIFICATIONS}
 
 
 def test_every_chooser_kind_says_where_its_rows_come_from():
@@ -252,3 +260,72 @@ async def test_two_servers_linked_both_ways_list_each_job_once(two_servers):
     assert answer.rows == [("", "echo here"), (owner.socket_name, "echo there")]
     answer = await ask(owner, "SELECT server, command FROM jobs ORDER BY server", {}, 0, 10)
     assert answer.rows == [("", "echo there"), (peer.socket_name, "echo here")]
+
+
+@contextlib.contextmanager
+def a_desk_at(owner):
+    "A person's client attached to the owner itself, as a terminal ssh'd into it is."
+    output = Vt100_Output(stdout=io.StringIO(), get_size=lambda: Size(rows=24, columns=80))
+    with create_pipe_input() as pipe:
+        yield owner.add_client(
+            output=output,
+            input=pipe,
+            color_depth=ColorDepth.DEPTH_8_BIT,
+            client=Client("desk", None, owner, "/dev/pts/9"),
+        )
+
+
+def clients_listed(client) -> list[tuple[str, str]]:
+    return [(row.server, row.name) for row in client.layout_manager.chooser.chooser_matches()]
+
+
+async def test_the_client_chooser_here_lists_the_clients_there(two_servers):
+    "Prefix D on a peer lists who sits at the owner too, so a person can detach them from here."
+    owner, peer, client = two_servers
+    with a_desk_at(owner):
+        await linked(owner, peer, client, on_the_mirror=True)
+        run_as(peer, client, "choose-client")
+        await until(
+            lambda: (owner.socket_name, "desk:/dev/pts/9") in clients_listed(client),
+            "the owner's client is listed beside this server's",
+            seen=lambda: clients_listed(client),
+        )
+        assert ("", "here:/dev/pts/8") in clients_listed(client)
+
+        drawn = "".join(text for _style, text, *_ in client.layout_manager.chooser._choose_client_tokens())
+        (there,) = peer.peers.by_address.values()
+        assert "%s: desk:/dev/pts/9: " % (there.server,) in drawn, drawn
+
+
+async def test_choosing_a_client_there_detaches_it_there(two_servers):
+    owner, peer, client = two_servers
+    with a_desk_at(owner) as desk:
+        await linked(owner, peer, client, on_the_mirror=True)
+        run_as(peer, client, "choose-client")
+        await until(lambda: len(clients_listed(client)) == 2, "the owner's client is listed")
+        client.choose_window_index = [row.server for row in client.layout_manager.chooser.chooser_matches()].index(
+            owner.socket_name
+        )
+        with set_app(client.app):
+            client.layout_manager.chooser.choose_pointed()
+
+        await until(lambda: desk not in owner.clients, "the owner's client is detached", seen=lambda: owner.clients)
+        assert client in peer.clients
+
+
+async def test_a_watcher_here_detaches_nobody_there(two_servers):
+    owner, peer, client = two_servers
+    with a_desk_at(owner) as desk:
+        await linked(owner, peer, client, on_the_mirror=True)
+        run_as(peer, client, "choose-client")
+        await until(lambda: len(clients_listed(client)) == 2, "the owner's client is listed")
+        client.read_only = True
+        client.choose_window_index = [row.server for row in client.layout_manager.chooser.chooser_matches()].index(
+            owner.socket_name
+        )
+        with set_app(client.app):
+            client.layout_manager.chooser.choose_pointed()
+
+        assert client.message
+        await anyio.sleep(0.2)
+        assert desk in owner.clients
