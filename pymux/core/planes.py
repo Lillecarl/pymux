@@ -204,8 +204,10 @@ class Planes:
 
         size = self._watched_size(window, watchers, peers)
         # Kept for when nobody watches: a program is not resized because
-        # a person looked away.
-        window.unwatched_size = size
+        # a person looked away. The owner keeps it for a mirror, from
+        # the sizes it is told, and its tree says it here.
+        if window.tree is None:
+            window.unwatched_size = size
         return size
 
     def _watched_size(self, window: Window, watchers: Sequence[ClientState], peers: list[tuple[Size, int]]) -> Size:

@@ -139,8 +139,8 @@ WRITES: dict[str, frozenset[str]] = {
         "_silence_armed",
         "seen_at",
         "peer_watched",
-        "selects_elsewhere",
         "owner_size",
+        "tree",
     },
     **{
         "%s.%s" % (scope.__module__, scope.__qualname__): frozenset(each.attribute for each in saved)

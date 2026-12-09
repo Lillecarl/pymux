@@ -156,6 +156,20 @@ async def shown_here(owner, peer, client, link=None):
 
 
 @contextlib.contextmanager
+def as_a_stale_tree(tree):
+    """
+    Write a mirror as a tree does: how a test makes the two servers
+    disagree, as a tree still on its way leaves them. Nothing else may
+    write what a tree carries (`core.tree_owned`).
+    """
+    tree._updating = True
+    try:
+        yield
+    finally:
+        tree._updating = False
+
+
+@contextlib.contextmanager
 def a_client_watching(mux, pane):
     """
     A client on `mux` that looks at `pane`, a mirror. A `seen(True)` by
@@ -910,14 +924,16 @@ async def test_select_pane_moves_from_the_pane_the_person_is_in(two_servers):
 
     owner_window.active_pane = owner_left
     await until(lambda: mirror_window.active_pane is left, "the tree says the left pane")
-    # As a selection here that never reached the owner left them.
-    mirror_window._active_pane = right
+    # As a tree still on its way leaves them.
+    with as_a_stale_tree(link.tree):
+        mirror_window._active_pane = right
 
     await run_as(peer, client, "select-pane -R")
     assert owner_window.active_pane is owner_right, "the person is at the right edge, and stays there"
     await until(lambda: mirror_window.active_pane is right, "both say the right pane")
 
-    mirror_window._active_pane = right
+    with as_a_stale_tree(link.tree):
+        mirror_window._active_pane = right
     owner_window._active_pane = owner_right
     await run_as(peer, client, "select-pane -L")
     await until(lambda: mirror_window.active_pane is left, "both say the left pane")
@@ -940,7 +956,8 @@ async def test_a_command_that_changes_nothing_there_still_ends_a_disagreement(tw
     owner.handle_command("rename-window -t @%d unchanged" % (owner_window.window_id,))
     await until(lambda: mirror_window.name == "unchanged", "the tree brings the name")
 
-    mirror_window._active_pane = link.tree.panes[owner_left.pane_id]
+    with as_a_stale_tree(link.tree):
+        mirror_window._active_pane = link.tree.panes[owner_left.pane_id]
     await run_as(peer, client, "rename-window -t @%d unchanged" % (mirror_window.window_id,))
     await until(lambda: mirror_window.active_pane is link.tree.panes[owner_right.pane_id], "the owner's answer ends it")
 

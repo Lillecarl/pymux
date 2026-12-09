@@ -896,8 +896,16 @@ class Pymux:
             try:
                 self.spawn_command(self.configure())
 
-                # Make sure that there is one window created.
-                await self.panes.create_window(command=self.startup_command, name=self.startup_window_name)
+                # Make sure that there is one window created, in a
+                # session of this server's own: a mirrored one is the
+                # owner's to add to, and a link may come up first.
+                session = self.current_session
+                if session.remote is not None:
+                    session = next((each for each in self.sessions if each.remote is None), None)
+                    session = session or self.create_session()
+                await self.panes.create_window(
+                    command=self.startup_command, name=self.startup_window_name, session=session
+                )
             finally:
                 self._first_window.set()
         elif self._first_window is not None:

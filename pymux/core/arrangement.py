@@ -22,10 +22,12 @@ from ..ids import PaneId, WindowIndex
 from ..options.session_options import SessionOptions
 from .pane import Pane
 from .splits import node_key
+from .tree_owned import the_owners
 from .window_tree import Window
 
 if TYPE_CHECKING:
     from .session import OwnOptions
+    from .tree_owned import TreeWriter
 
 __all__ = ["Arrangement"]
 
@@ -45,6 +47,8 @@ class Arrangement:
     KEEP: ClassVar[dict[str, Keep]] = {
         "windows": Keep.SAVED,
         "_unlinked_windows": Keep.SAVED,
+        # The next tree sets it again.
+        "tree": Keep.DROPPED,
         # The session's options, which the session saves.
         "options": Keep.REBUILT,
         # The server's, which `Pymux` saves.
@@ -77,6 +81,9 @@ class Arrangement:
         window_defaults: dict[str, object] | None = None,
     ) -> None:
         self.windows: list[Window] = []
+        #: What builds this order when another server owns the session
+        #: (`core.tree_owned`), or None.
+        self.tree: TreeWriter | None = None
 
         #: Where `base_index` and `renumber_windows` live: the session's
         #: options, so that `set-option -g` reaches a session that has
@@ -268,6 +275,7 @@ class Arrangement:
             index += 1
         return WindowIndex(index)
 
+    @the_owners
     def renumber(self) -> None:
         """
         Close the gaps in the window order: the windows keep their
@@ -290,6 +298,7 @@ class Arrangement:
         for number, window in enumerate(sorted(self.windows, key=lambda one: one.index), start=self.base_index):
             window.index = WindowIndex(number)
 
+    @the_owners
     def make_room_at(self, index: WindowIndex) -> None:
         """
         Free one index by moving the windows at and above it up.
@@ -316,6 +325,7 @@ class Arrangement:
         for window in reversed(displaced):
             window.index += 1
 
+    @the_owners
     def create_window(
         self,
         pane: Pane,
@@ -365,6 +375,7 @@ class Arrangement:
         assert w._get_parent(pane)
         return w
 
+    @the_owners
     def move_window(self, window: Window, new_index: WindowIndex) -> None:
         """
         Move window to a new index.
@@ -374,6 +385,7 @@ class Arrangement:
         # Sort windows by index.
         self.windows = sorted(self.windows, key=lambda w: w.index)
 
+    @the_owners
     def move_window_to(self, window: Window, dst: Arrangement, index: WindowIndex | None = None) -> None:
         """
         Move a window of this order into another arrangement's.
@@ -417,6 +429,7 @@ class Arrangement:
             if window._active_pane is old:
                 window._active_pane = new
 
+    @the_owners
     def swap_window(self, first: Window, second: Window) -> None:
         """
         Trade the indexes of two windows. Lillecarl/pyterm#298.
@@ -426,6 +439,7 @@ class Arrangement:
         # Sort windows by index.
         self.windows = sorted(self.windows, key=lambda w: w.index)
 
+    @the_owners
     def move_pane_to_window(self, pane: Pane, window: Window, vsplit: bool = False, select: bool = True) -> None:
         """
         Take a pane out of the window that holds it, and add it to
@@ -436,6 +450,7 @@ class Arrangement:
         self.remove_pane(pane)
         window.add_pane(pane, vsplit=vsplit, select=select)
 
+    @the_owners
     def unlink_window(self, window: Window) -> None:
         """
         Take a window out of the order, with its panes still running.
@@ -451,6 +466,7 @@ class Arrangement:
         self.windows.remove(window)
         self._unlinked_windows.append(window)
 
+    @the_owners
     def link_window(self, window: Window, index: WindowIndex | None = None) -> None:
         """
         Put a window in the order at an index: one that unlink_window
@@ -543,6 +559,7 @@ class Arrangement:
 
         self.set_active_window(self.windows[(self.windows.index(w) + 1) % len(self.windows)])
 
+    @the_owners
     def break_pane(self, set_active: bool = True) -> None:
         """
         When the current window has multiple panes, remove the pane from this
@@ -559,6 +576,7 @@ class Arrangement:
                 w.remove_pane(pane)
                 self.create_window(pane, set_active=set_active)
 
+    @the_owners
     def rotate_window(self, count: int = 1) -> None:
         "Rotate the panes in the active window."
         w = self.get_active_window()

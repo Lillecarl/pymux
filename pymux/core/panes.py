@@ -401,13 +401,12 @@ class PaneMaker:
             that is active. A pane in no window -- an overlay, or one
             already gone -- stays as it is. Lillecarl/pyterm#529.
             """
-            found = self.pymux.place_of_pane_id(pane.pane_id)
-            if found is None:
+            if self.pymux.place_of_pane_id(pane.pane_id) is None:
                 return
-            _, window, _ = found
-            window.active_pane = pane
             with started_by(Origin.MOUSE):
                 note(self.pymux, Kind.CLICK, "select-pane")
+                # A command, so the owner of a mirrored pane selects it.
+                self.pymux.handle_command("select-pane -t %%%d" % (pane.pane_id,))
 
         # What a click selects. It is wired here and not in `Pane`,
         # for the reason `on_content_changed` gives above: a pane is

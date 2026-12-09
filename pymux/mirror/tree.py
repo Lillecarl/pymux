@@ -29,6 +29,7 @@ from ..core.splits import HSplit, Split, VSplit
 from ..core.window_tree import LayoutTypes, Window
 from ..enums import Woke
 from ..ids import WindowIndex
+from ..log import logger
 from ..options.session_options import SessionOptions
 from ..options.tables import (
     ColumnWidthRow,
@@ -46,7 +47,7 @@ from ..options.tables import (
 )
 from ..options.window_options import WindowOptions
 from ..wayland.window_pane import WindowWidget
-from .program import RemoteProgram, owner_pane_id
+from .program import RemoteProgram
 from .window import RemoteWindow
 
 if TYPE_CHECKING:
@@ -136,6 +137,7 @@ class MirrorTree:
         "_shapes": Keep.DROPPED,
         "_updated": Keep.DROPPED,
         "_updating": Keep.DROPPED,
+        "_refused": Keep.DROPPED,
     }
 
     def __init__(self, pymux: Pymux, peer: Peer) -> None:
@@ -150,6 +152,26 @@ class MirrorTree:
         self._updated = anyio.Event()
         # A tree is being applied: what it changes is the owner's already.
         self._updating = False
+        # What a server logged as written past the tree, so each is said once.
+        self._refused: set[str] = set()
+
+    @property
+    def writing(self) -> bool:
+        "Whether a tree is being applied (`core.tree_owned`)."
+        return self._updating
+
+    def refuse(self, what: str) -> None:
+        """
+        A write to what the owner decides, made here and not by a tree:
+        the next tree undoes it. A test fails on it; a server says so
+        once and lets it be, since the tree puts things right.
+        """
+        message = "%s from %s, which the next tree undoes: run it as a command" % (what, self.peer.address)
+        if self.pymux.options.test_mode:
+            raise RuntimeError(message)
+        if what not in self._refused:
+            self._refused.add(what)
+            logger.warning("%s", message)
 
     def update(self, server: str, server_id: str, tree: Tree, sizes: object = None) -> None:
         """
@@ -255,7 +277,7 @@ class MirrorTree:
             if not row.linked:
                 continue
             window = self.windows.get(row.window_id) or Window(WindowIndex(row.window_index))
-            window.selects_elsewhere = self._select_there
+            window.tree = self
             window.index = WindowIndex(row.window_index)
             window.chosen_name = row.window_name
             window.zoom = bool(row.zoom)
@@ -293,16 +315,6 @@ class MirrorTree:
             if remote_id not in kept:
                 del self._shapes[remote_id]
         self.windows = kept
-
-    def _select_there(self, pane: Pane) -> None:
-        """
-        A pane chosen here, by a click or anything else that sets the
-        active pane: the owner chooses it, or its next tree would choose
-        the old one again. A forwarded `select-pane` runs there and not
-        here, so it does not come back. Lillecarl/pyterm#874.
-        """
-        if not self._updating and owner_pane_id(pane) is not None:
-            self.pymux.handle_command("select-pane -t %%%d" % (pane.pane_id,))
 
     def _build_splits(
         self,
@@ -361,6 +373,7 @@ class MirrorTree:
             name = "%s/%s" % (server, row.session_name)
             if session is None:
                 session = self.pymux.create_session(name)
+                session.arrangement.tree = self
             session.remote = RemoteSession(
                 self.peer,
                 row.session_id,

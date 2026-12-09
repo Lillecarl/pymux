@@ -23,12 +23,12 @@ from ..ids import PaneId, PaneIndex, WindowId, WindowIndex
 from ..options.window_options import WindowOptions
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from ..tags import Tags
+    from .tree_owned import TreeWriter
 
 from .pane import Pane
 from .splits import HSplit, Node, NodeKey, Split, VSplit, node_key, panes_of, place_of, shape_of
+from .tree_owned import WINDOW_FROM_THE_TREE, owner_decides
 
 __all__ = ["DEFAULT_COLUMN_WIDTH", "PRESET_COLUMN_WIDTHS", "LayoutTypes", "Window"]
 
@@ -83,7 +83,6 @@ class Window:
         "owner_size": Keep.DROPPED,  # the next tree says it again
         # The peer links again after an upgrade and says once more.
         "peer_watched": Keep.DROPPED,
-        "selects_elsewhere": Keep.DROPPED,
         "zoom": Keep.SAVED,
         "frame_rate_set": Keep.SAVED,
         "bell": Keep.SAVED,
@@ -97,11 +96,21 @@ class Window:
         "_silence_armed": Keep.DROPPED,
         "seen_at": Keep.DROPPED,  # the marks it qualifies are saved
         "tags": Keep.SAVED,
+        # The next tree sets it again.
+        "tree": Keep.DROPPED,
     }
 
     _window_counter = 1000  # Start here, to avoid confusion with window index.
 
+    def __setattr__(self, name: str, value: object) -> None:
+        if name in WINDOW_FROM_THE_TREE:
+            owner_decides(self.tree, "a window's %s on a mirrored session" % (name,))
+        object.__setattr__(self, name, value)
+
     def __init__(self, index: WindowIndex = WindowIndex(0)) -> None:
+        #: What builds this window when another server owns it
+        #: (`core.tree_owned`), or None. First: `__setattr__` reads it.
+        self.tree: TreeWriter | None = None
         self.index = index
         self.root: VSplit | HSplit = HSplit()
         self._active_pane: Pane | None = None
@@ -145,10 +154,6 @@ class Window:
         #: A server that mirrors this window shows it to a client there
         #: (`PeerLink._sized`), so a mark raised here is a mark seen.
         self.peer_watched = False
-
-        #: Told of each pane chosen here, when another server lays this
-        #: window out and chooses its active pane (`MirrorTree`).
-        self.selects_elsewhere: Callable[[Pane], None] | None = None
 
         #: When true, the current pane is zoomed in.
         self.zoom = False
@@ -355,12 +360,16 @@ class Window:
         self._active_pane = value
         if value is not None:
             value.bell = False
-            if value is not old and self.selects_elsewhere is not None:
-                self.selects_elsewhere(value)
 
     def seen(self) -> None:
-        "A client looks at this window now, so its marks and its active pane's bell are heard."
-        self.bell = self.activity = self.silence = self.notified = False
+        """
+        A client looks at this window now, so its marks and its active
+        pane's bell are heard. A mirror's marks are the owner's, which
+        clears them when this server says a person watches the window
+        (`PeerLink`), and its tree brings that here.
+        """
+        if self.tree is None:
+            self.bell = self.activity = self.silence = self.notified = False
         self.seen_at = time.time()
         if self._active_pane is not None:
             self._active_pane.bell = False
