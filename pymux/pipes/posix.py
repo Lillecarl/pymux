@@ -8,7 +8,7 @@ import os
 import socket
 import stat
 from collections.abc import Callable
-from typing import override
+from typing import Final, override
 
 import anyio
 from libpymux.protocol import READ_SIZE, Message
@@ -32,6 +32,21 @@ __all__ = [
 #: second. At 0 the kernel queued one: the rest were refused, and an
 #: SSH client heard "open failed" and left. Lillecarl/pyterm#752.
 BACKLOG = 128
+
+#: What `accept` raises when this process or the system has no
+#: descriptor to give the client.
+OUT_OF_DESCRIPTORS: Final = frozenset({errno.EMFILE, errno.ENFILE, errno.ENOBUFS, errno.ENOMEM})
+
+#: How long to wait before taking clients again, out of descriptors.
+ACCEPT_RETRY_SECONDS: Final = 0.5
+
+
+def open_descriptors() -> int:
+    "How many descriptors this process holds, or -1 where that cannot be read."
+    for directory in ("/proc/self/fd", "/dev/fd"):
+        with contextlib.suppress(OSError):
+            return len(os.listdir(directory))
+    return -1
 
 
 def bind_and_listen_on_posix_socket(
@@ -99,7 +114,19 @@ class PosixSocketListener:
             if not self._taking.is_set():
                 continue  # paused while it waited: the client is not this server's
 
-            connection, _client_address = self.socket.accept()
+            try:
+                connection, _client_address = self.socket.accept()
+            except BlockingIOError, InterruptedError, ConnectionAbortedError:
+                continue  # the client went before it was taken
+            except OSError as error:
+                if error.errno not in OUT_OF_DESCRIPTORS:
+                    raise
+                # One client refused, not the server ended: raised from
+                # here, this error ends every pane. Nothing says when a
+                # descriptor is free again, so this waits a moment.
+                logger.error("Could not take a client: %s, with %d open.", error, open_descriptors())
+                await anyio.sleep(ACCEPT_RETRY_SECONDS)
+                continue
             # The socket goes to `PosixSocketConnection` non blocking,
             # and every send waits for room before it retries. A client
             # that stopped reading must not park the loop inside a

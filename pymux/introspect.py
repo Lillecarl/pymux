@@ -43,6 +43,7 @@ import time
 import traceback
 from collections import Counter
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
@@ -63,6 +64,7 @@ __all__ = [
     "Counters",
     "answer_signal",
     "collector",
+    "descriptor_kinds",
     "stacks_file",
     "stacks_stream",
     "time_the_collector",
@@ -275,6 +277,37 @@ def note_for_a_crash(doing: str | None) -> None:
     _doing = doing
 
 
+def descriptor_kinds(fd_dir: Path = Path("/proc/self/fd"), net: Path = Path("/proc/net")) -> list[tuple[int, str]]:
+    """
+    This process's descriptors by what each one is, most first. A unix
+    socket is named by its path, so the end of every client of a server
+    counts under that server's socket. Empty where /proc is not.
+    """
+    unix: dict[str, str] = {}
+    with suppress(OSError):
+        for line in (net / "unix").read_text().splitlines()[1:]:
+            fields = line.split()
+            if len(fields) >= 7:
+                unix[fields[6]] = fields[7] if len(fields) > 7 else "(unnamed)"
+    kinds: Counter[str] = Counter()
+    with suppress(OSError):
+        for one in fd_dir.iterdir():
+            try:
+                target = os.readlink(one)
+            except OSError:
+                continue
+            if target.startswith("socket:["):
+                inode = target[len("socket:[") : -1]
+                kinds["unix socket " + unix[inode] if inode in unix else "socket"] += 1
+            elif target.startswith("pipe:["):
+                kinds["pipe"] += 1
+            elif target.startswith("/dev/pts/"):
+                kinds["/dev/pts"] += 1
+            else:
+                kinds[target] += 1
+    return sorted(((count, kind) for kind, count in kinds.items()), key=lambda one: (-one[0], one[1]))
+
+
 def write_crash_report(error: BaseException, started: float | None = None) -> Path | None:
     """
     Everything a person needs to understand a crash, in one file beside
@@ -297,6 +330,8 @@ def write_crash_report(error: BaseException, started: float | None = None) -> Pa
                 report.write("while %s\n" % (_doing,))
             report.write("\n")
             report.write("".join(traceback.format_exception(error)))
+            report.write("\nOpen descriptors:\n")
+            report.writelines("%6d %s\n" % (count, kind) for count, kind in descriptor_kinds())
             report.write("\nEvery thread:\n")
             report.flush()
             faulthandler.dump_traceback(file=report, all_threads=True)
