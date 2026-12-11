@@ -63,7 +63,7 @@ from .plugin_messages import PluginAsks, plugin_answer
 from .program import HOLD_FOR_FRESH, RemoteProgram
 from .rows import server_label
 from .traffic import Side, Traffic
-from .tree import MirrorTree
+from .tree import MirrorTree, chosen_routes
 from .tunnel import Tunnels
 
 if TYPE_CHECKING:
@@ -180,6 +180,15 @@ class Peers:
             )
         known = sorted(self.by_address)
         raise CommandException("no linked server %s%s" % (name, "; linked: %s" % (", ".join(known),) if known else ""))
+
+    def routes(self) -> dict[str, Peer]:
+        "The link each server's sessions are mirrored over, by the server's id. Lillecarl/pyterm#1124."
+        return chosen_routes((peer, peer.connected, peer.tree.origins) for peer in self.by_address.values())
+
+    def reroute(self) -> None:
+        "Apply each link's tree again whose sessions another link now carries, or no longer does."
+        for peer in list(self.by_address.values()):
+            peer.tree.reroute()
 
     def reconnect(self) -> None:
         """
@@ -807,6 +816,7 @@ class Peer:
         self.restart = None
         self.connected = True
         self.stream = stream
+        self.tree.pymux.peers.reroute()
         self._hello()
         refused: str | None = None
         lost: Exception = ConnectionResetError("the server closed the link")
@@ -848,6 +858,7 @@ class Peer:
             logger.exception("The link to %s failed.", self.address)
         finally:
             self.connected = False
+            self.tree.pymux.peers.reroute()
             self.stream = None
             self._tasks = None
             self.log_asks.gone()
@@ -973,6 +984,8 @@ class Peer:
             except Exception:
                 # A tree this side cannot build leaves the last one standing.
                 logger.exception("The sessions of %s could not be mirrored.", self.address)
+                return
+            self.tree.pymux.peers.reroute()
             return
         pane_id = packet.get(Field.PANE_ID)
         if packet.get(Field.CMD) == Packet.FORWARD:

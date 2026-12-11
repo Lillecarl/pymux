@@ -64,6 +64,7 @@ from pymux.layout.geometry import plan_of, room_for_panes
 from pymux.mirror import link as mirror_link
 from pymux.mirror import peer as mirror_peer
 from pymux.mirror.program import RemoteProgram
+from pymux.mirror.tree import chosen_routes
 from pymux.options.options import ALL_CLIENT_OPTIONS, Scope
 from pymux.query import ask
 from pymux.style.colors import theme_color_base
@@ -2066,6 +2067,62 @@ async def test_a_link_to_itself_mirrors_nothing(two_servers):
     with fair_anyio.fail_after(5):
         await updated.wait()
     assert [session.remote for session in peer.sessions] == [None]
+
+
+def test_a_connected_link_is_chosen_first_and_then_the_shortest():
+    "Lillecarl/pyterm#1124."
+    near, far, gone = (SimpleNamespace(address=address) for address in ("b", "a", "c"))
+    chosen = chosen_routes(
+        [
+            (near, True, {"x": 1, "y": 2}),
+            (far, True, {"x": 2, "y": 2}),
+            (gone, False, {"x": 1, "z": 1}),
+        ]
+    )
+    assert chosen == {"x": near, "y": far, "z": gone}
+
+
+async def test_a_session_reached_over_two_links_shows_once(two_servers, tmp_path):
+    """
+    The peer links to the owner and to a third server that links to the
+    owner too. The owner's session shows once, over the direct link, and
+    over the third while the direct link is down. Lillecarl/pyterm#1124.
+    """
+    owner, peer, client = two_servers
+    third = Pymux()
+    third.options.test_mode = True
+    third.serving.listen_on_socket(str(tmp_path / "third.sock"))
+    async with third.running():
+        await third.panes.create_window(STAYS)
+        try:
+            third.handle_command("connect %s" % (owner.socket_name,))
+            peer.handle_command("connect %s" % (owner.socket_name,))
+            peer.handle_command("connect %s" % (third.socket_name,))
+            direct = peer.peers.by_address[owner.socket_name]
+            through = peer.peers.by_address[third.socket_name]
+
+            def paths() -> list[tuple[str, ...]]:
+                return sorted(session.remote.server_ids for session in peer.sessions if session.remote is not None)
+
+            await until(
+                lambda: owner.server_id in through.tree.origins and direct.tree.sessions and through.tree.sessions,
+                "both links bring their trees",
+                seen=paths,
+            )
+            assert paths() == sorted([(owner.server_id,), (third.server_id,)])
+
+            direct.connected = False
+            peer.peers.reroute()
+            assert paths() == sorted([(third.server_id,), (third.server_id, owner.server_id)])
+
+            direct.connected = True
+            peer.peers.reroute()
+            assert paths() == sorted([(owner.server_id,), (third.server_id,)])
+        finally:
+            for pane in list(third.panes_by_id.values()):
+                if not pane.process.is_terminated:
+                    pane.process.kill()
+            third.stop()
 
 
 async def test_a_pane_that_ends_there_ends_here(two_servers):

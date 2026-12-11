@@ -51,12 +51,24 @@ from .program import RemoteProgram
 from .window import RemoteWindow
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from ..core.main import Pymux
     from ..core.pane import Pane
     from ..core.session import Session
     from .peer import Peer
 
-__all__ = ["TREE_ROWS", "MirrorTree", "RemoteSession", "Tree", "read_tree", "tree_of"]
+__all__ = [
+    "TREE_ROWS",
+    "MirrorTree",
+    "RemoteSession",
+    "Tree",
+    "chosen_routes",
+    "origin_of",
+    "origins_of",
+    "read_tree",
+    "tree_of",
+]
 
 #: The tables a tree holds: what a session shows, and nothing a peer
 #: cannot use, such as counters, clients or the server's options.
@@ -138,11 +150,22 @@ class MirrorTree:
         "_updated": Keep.DROPPED,
         "_updating": Keep.DROPPED,
         "_refused": Keep.DROPPED,
+        "_last": Keep.DROPPED,
+        "origins": Keep.DROPPED,
+        "elsewhere": Keep.DROPPED,
     }
 
     def __init__(self, pymux: Pymux, peer: Peer) -> None:
         self.pymux = pymux
         self.peer = peer
+        #: The last tree the owner sent, as `update` took it, to apply again
+        #: when the link chosen for one of its servers changes.
+        self._last: tuple[str, str, Tree, object] | None = None
+        #: The servers whose sessions the last tree carries, by id, with
+        #: the fewest links to each (`chosen_routes`).
+        self.origins: dict[str, int] = {}
+        #: The owner's sessions left out because another link is chosen for their server.
+        self.elsewhere: frozenset[int] = frozenset()
         self.sessions: dict[int, Session] = {}
         self.windows: dict[int, Window] = {}
         self.panes: dict[int, Pane] = {}
@@ -177,13 +200,19 @@ class MirrorTree:
         """
         Make the sessions here what the owner's tree says, but for a
         session whose path holds this server: a mirror of this server's
-        own, which would come back once more with every tree. `sizes`
-        is the owner's size of each window, as `[id, rows, columns]`.
+        own, which would come back once more with every tree. And but
+        for a session whose server another link is chosen for, which
+        would show twice (`chosen_routes`). `sizes` is the owner's size
+        of each window, as `[id, rows, columns]`.
         """
         own = self.pymux.server_id
+        self._last = (server, server_id, tree, sizes)
         rows = read_tree(tree)
         looped = {row.session_id for row in rows[SessionRow] if server_id == own or own in row.server_ids.split("/")}
         rows = _without_sessions(rows, looped)
+        self.origins = origins_of(server_id, rows[SessionRow])
+        self.elsewhere = self._elsewhere(server_id, rows[SessionRow])
+        rows = _without_sessions(rows, set(self.elsewhere))
         self._updating = True
         try:
             self._update_panes(rows)
@@ -198,6 +227,23 @@ class MirrorTree:
         self._updated.set()
         self._updated = anyio.Event()
         self.pymux.invalidate(Woke.TREE_MIRRORED)
+
+    def reroute(self) -> None:
+        "Apply the last tree again when the sessions another link is chosen for changed."
+        if self._last is None:
+            return
+        server, server_id, tree, sizes = self._last
+        if self._elsewhere(server_id, read_tree(tree)[SessionRow]) != self.elsewhere:
+            self.update(server, server_id, tree, sizes)
+
+    def _elsewhere(self, server_id: str, rows: list[SessionRow]) -> frozenset[int]:
+        "The sessions of `rows` whose server another link is chosen for."
+        chosen = self.pymux.peers.routes()
+        return frozenset(
+            row.session_id
+            for row in rows
+            if (origin := origin_of(server_id, row)) and chosen.get(origin, self.peer) is not self.peer
+        )
 
     async def pane_once_here(self, pane_id: int, within: float) -> Pane | None:
         "The pane of that id here, once a tree brought it, or None after `within` seconds."
@@ -403,6 +449,38 @@ class MirrorTree:
 def _path(column: str) -> tuple[str, ...]:
     "A `server` or `server_ids` column, one server for each part."
     return tuple(column.split("/")) if column else ()
+
+
+def origin_of(server_id: str, row: SessionRow) -> str:
+    "The id of the server a session belongs to: the far end of its path. Empty when an owner sent no id."
+    return (server_id, *_path(row.server_ids))[-1]
+
+
+def origins_of(server_id: str, rows: list[SessionRow]) -> dict[str, int]:
+    "The servers whose sessions `rows` carry, by id, with the fewest links to each."
+    found: dict[str, int] = {}
+    for row in rows:
+        origin = origin_of(server_id, row)
+        if origin:
+            hops = 1 + len(_path(row.server_ids))
+            found[origin] = min(found.get(origin, hops), hops)
+    return found
+
+
+def chosen_routes(offers: Iterable[tuple[Peer, bool, dict[str, int]]]) -> dict[str, Peer]:
+    """
+    The link each server's sessions are mirrored over, by the server's
+    id, out of each link's `(peer, connected, origins)`: a connected
+    link first, since a link that went keeps its last tree; then the
+    fewest links; then the address, so that two sides agree. Lillecarl/pyterm#1124.
+    """
+    best: dict[str, tuple[tuple[bool, int, str], Peer]] = {}
+    for peer, connected, origins in offers:
+        for origin, hops in origins.items():
+            key = (not connected, hops, peer.address)
+            if origin not in best or key < best[origin][0]:
+                best[origin] = (key, peer)
+    return {origin: peer for origin, (_, peer) in best.items()}
 
 
 def _own_options(session: Session, row: Any) -> None:
