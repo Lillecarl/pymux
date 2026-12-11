@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import anyio
 from fairclock import anyio as fair_anyio
+from libpymux.protocol import Packet
 from prompt_toolkit.application.current import set_app
 from test_a_server_mirrors_a_server import (  # noqa: F401 - fixtures, found by name
     shown_here,
@@ -18,6 +19,7 @@ from test_choose_window import press, type_bytes
 from test_polkit import RIGHT, FakeHelper, until
 
 from pymux.layout import auth_box
+from pymux.mirror.traffic import Direction
 from pymux.polkit.requests import Outcome
 
 
@@ -79,6 +81,30 @@ async def test_escape_at_a_peer_refuses_the_owners_request(two_servers, monkeypa
 
     assert request.outcome is Outcome.DISMISSED
     assert helper.answers == []
+
+
+async def test_two_servers_that_dial_each_other_settle_who_may_answer(two_servers):
+    """
+    Each side tells the other once, and the telling stops: an echo of
+    `polkit-answerers` between two servers that dial each other ran at
+    thousands of packets a second for as long as both links were up.
+    """
+    owner, peer, client = two_servers
+    await shown_here(owner, peer, client)
+    owner.handle_command("connect %s" % (peer.socket_name,))
+    (back,) = owner.peers.by_address.values()
+    await until(lambda: back.accepted)
+    (there,) = peer.peers.by_address.values()
+
+    def told() -> int:
+        return sum(link.traffic.packets[Direction.SENT, Packet.POLKIT_ANSWERERS] for link in (back, there))
+
+    with fair_anyio.move_on_after(0.5):
+        await until(lambda: told() > 50)
+    settled = told()
+    await anyio.sleep(0.2)
+    assert told() == settled
+    assert settled <= 4
 
 
 async def test_a_peer_with_nobody_to_answer_lets_the_owner_step_aside(two_servers):

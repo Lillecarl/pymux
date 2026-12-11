@@ -263,7 +263,12 @@ class PolkitAgent:
 
     def link_answerers(self, link: PeerLink, packet: Message) -> None:
         "Whether anybody at a link's peer may answer, as it says."
-        link.polkit_answerers = bool(packet.get(Field.DATA))
+        answerers = bool(packet.get(Field.DATA))
+        # An unchanged value tells nobody anything. Reacting to it anyway
+        # echoes between two servers that dial each other, without end.
+        if link.polkit_answerers == answerers:
+            return
+        link.polkit_answerers = answerers
         self.clients_changed()
         self._tell_links()
 
@@ -312,7 +317,8 @@ class PolkitAgent:
             return
         answerers = bool(self.clients_that_may_answer())
         for peer in owners:
-            peer.send({Field.CMD: Packet.POLKIT_ANSWERERS, Field.DATA: answerers})
+            # Only a change: `clients_changed` runs on every client that comes or goes.
+            peer.told.say(("polkit-answerers",), {Field.CMD: Packet.POLKIT_ANSWERERS, Field.DATA: answerers})
 
     # Requests from polkitd.
 
