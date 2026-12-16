@@ -30,7 +30,14 @@ from pathlib import Path
 import anyio
 import pytest
 
-from pymux.client.ssh import SshClient, is_ssh_url, ssh_target
+from pymux.client.ssh import (
+    OPENSSH_KNOWN_HOSTS,
+    SshClient,
+    is_ssh_url,
+    known_hosts_files,
+    ssh_target,
+    with_openssh_known_hosts,
+)
 from pymux.core.main import Pymux
 
 PANE_COMMAND = "%s -c 'import time; time.sleep(30)'" % (sys.executable,)
@@ -122,6 +129,42 @@ def test_machine_is_never_somewhere_to_listen():
 
     assert _wait_for_server("ssh://host/tmp/sock", timeout=0.01)
     assert not _wait_for_server("/tmp/a-socket-that-is-not-there", timeout=0.01)
+
+
+# ----------------------------------------------------------------------
+# Host keys, from where `ssh` finds them.
+
+
+def test_known_hosts_files_are_the_ones_there(tmp_path):
+    there = tmp_path / "known_hosts"
+    there.write_text("")
+    assert known_hosts_files((str(tmp_path / "absent"), str(there))) == [str(there)]
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    "A home with a `known_hosts` and nothing else in `~/.ssh`."
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".ssh").mkdir()
+    (tmp_path / ".ssh" / "known_hosts").write_text("")
+    return tmp_path
+
+
+async def test_the_machines_known_hosts_count_as_ssh_counts_them(home):
+    "A key pinned in `/etc/ssh/ssh_known_hosts` is trusted, as `ssh` trusts it, not only `~/.ssh/known_hosts`."
+    asking = await with_openssh_known_hosts("shitbox", {"username": "carl"})
+    assert asking["username"] == "carl"
+    assert asking["known_hosts"] == known_hosts_files(OPENSSH_KNOWN_HOSTS)
+    assert asking["known_hosts"][0] == str(home / ".ssh" / "known_hosts")
+
+
+async def test_a_known_hosts_file_named_in_the_config_wins(home):
+    (home / ".ssh" / "config").write_text("UserKnownHostsFile ~/.ssh/mine\n")
+    assert await with_openssh_known_hosts("shitbox", {}) == {}
+
+
+async def test_known_hosts_the_caller_names_win(home):
+    assert await with_openssh_known_hosts("shitbox", {"known_hosts": None}) == {"known_hosts": None}
 
 
 # ----------------------------------------------------------------------

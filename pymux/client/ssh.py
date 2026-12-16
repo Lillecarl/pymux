@@ -120,6 +120,16 @@ CLOSE_SECONDS = 2.0
 #: command, one line back.
 FIND_COMMAND = "pymux find"
 
+#: Where `ssh` looks for host keys when `~/.ssh/config` names no file.
+#: asyncssh reads only the first, so a key pinned for the whole machine,
+#: as nix-darwin and NixOS write `programs.ssh.knownHosts`, is not trusted.
+OPENSSH_KNOWN_HOSTS = (
+    "~/.ssh/known_hosts",
+    "~/.ssh/known_hosts2",
+    "/etc/ssh/ssh_known_hosts",
+    "/etc/ssh/ssh_known_hosts2",
+)
+
 
 class SshTarget(NamedTuple):
     """
@@ -147,6 +157,34 @@ def default_socket(username: str) -> str:
     guesses.
     """
     return "/tmp/pymux.sock.%s.0" % (username,)
+
+
+def known_hosts_files(candidates: tuple[str, ...] = OPENSSH_KNOWN_HOSTS) -> list[str]:
+    "The files of `candidates` that exist and can be read: asyncssh refuses a missing one."
+    found = []
+    for candidate in candidates:
+        path = os.path.expanduser(candidate)
+        if os.path.isfile(path) and os.access(path, os.R_OK):
+            found.append(path)
+    return found
+
+
+async def with_openssh_known_hosts(host: str, asking: dict[str, Any]) -> dict[str, Any]:
+    """
+    `asking`, with the host keys `ssh` would read when neither the
+    caller nor `~/.ssh/config` names any. asyncssh answers that case
+    with an empty list, and a `UserKnownHostsFile none` with `None`.
+    """
+    import asyncssh
+
+    if "known_hosts" in asking:
+        return asking
+    # `config=()` reads `~/.ssh/config`, as `asyncssh.connect` does; the
+    # options' own default, `None`, reads no file.
+    options = await asyncssh.SSHClientConnectionOptions.construct(host=host, **{"config": (), **asking})
+    if options.known_hosts != []:
+        return asking
+    return {**asking, "known_hosts": known_hosts_files()}
 
 
 def ssh_target(url: str) -> SshTarget:
@@ -209,6 +247,7 @@ async def open_socket(
         asking.setdefault("port", target.port)
     if target.username is not None:
         asking.setdefault("username", target.username)
+    asking = await with_openssh_known_hosts(target.host, asking)
 
     connection = await asyncssh.connect(target.host, **asking)
     try:
