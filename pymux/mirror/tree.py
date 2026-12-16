@@ -228,6 +228,23 @@ class MirrorTree:
         self._updated = anyio.Event()
         self.pymux.invalidate(Woke.TREE_MIRRORED)
 
+    def clear(self) -> None:
+        "Take every session, window and pane of this link away: the link is dropped."
+        self._updating = True
+        try:
+            for pane in self.panes.values():
+                self._drop_pane(pane)
+            for session in self.sessions.values():
+                self._drop_session(session)
+        finally:
+            self._updating = False
+        self.sessions, self.windows, self.panes = {}, {}, {}
+        self._shapes.clear()
+        self._last = None
+        self.origins = {}
+        self.elsewhere = frozenset()
+        self.pymux.invalidate(Woke.TREE_MIRRORED)
+
     def reroute(self) -> None:
         "Apply the last tree again when the sessions another link is chosen for changed."
         if self._last is None:

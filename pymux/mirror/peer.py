@@ -181,6 +181,19 @@ class Peers:
         known = sorted(self.by_address)
         raise CommandException("no linked server %s%s" % (name, "; linked: %s" % (", ".join(known),) if known else ""))
 
+    def drop(self, name: str) -> Peer:
+        """
+        End the link a person names, and take its sessions away. Nothing
+        dials it again: a snapshot leaves it out, so an upgrade does too.
+        """
+        peer = self.named(name)
+        del self.by_address[peer.address]
+        if peer.scope is not None:
+            peer.scope.cancel()
+        peer.tree.clear()
+        self.reroute()
+        return peer
+
     def routes(self) -> dict[str, Peer]:
         "The link each server's sessions are mirrored over, by the server's id. Lillecarl/pyterm#1124."
         return chosen_routes((peer, peer.connected, peer.tree.origins) for peer in self.by_address.values())
@@ -446,6 +459,7 @@ class Peer:
         "restart": Keep.DROPPED,
         "places": Keep.DROPPED,
         "running": Keep.DROPPED,
+        "scope": Keep.DROPPED,
         "relink": Keep.DROPPED,
         "_waiting": Keep.DROPPED,
         "log_asks": Keep.DROPPED,
@@ -495,6 +509,8 @@ class Peer:
         #: the link, the first dial fails or a failure cannot come back,
         #: and `Peers.of` starts it again.
         self.running = False
+        #: What `disconnect` cancels to end `run`, while it runs.
+        self.scope: anyio.CancelScope | None = None
         self._waiting = _PaneWaiting(self)
         #: The `show-log -p` requests that wait for the owner. Lillecarl/pyterm#936.
         self.log_asks = LogAsks(self.send)
@@ -783,24 +799,29 @@ class Peer:
         """
         self.running = True
         try:
-            try:
-                stream = await dial(self.address, None, **self.connect_with)
-            except Exception as error:
-                self.error = why(error)
-                logger.warning("Could not reach the server at %s: %s", self.address, self.error)
-                self.tree.pymux.show_message("Could not reach %s: %s" % (self.address, self.error))
-                return
-            try:
-                await self.relink.hold(stream, self._hold)
-            except Exception as error:
-                # Lillecarl/pyterm#881: a refused key is asked again only
-                # when a person asks.
-                self.error = why(error)
-                logger.warning("The link to %s stops trying: %s", self.address, self.error)
-                self.tree.pymux.show_message("%s: %s" % (self.address, self.error))
-                self.say(tuple(link_ended_notice(self.server or self.address, self.error, self.address)))
+            with anyio.CancelScope() as self.scope:
+                await self._run()
         finally:
+            self.scope = None
             self.running = False
+
+    async def _run(self) -> None:
+        try:
+            stream = await dial(self.address, None, **self.connect_with)
+        except Exception as error:
+            self.error = why(error)
+            logger.warning("Could not reach the server at %s: %s", self.address, self.error)
+            self.tree.pymux.show_message("Could not reach %s: %s" % (self.address, self.error))
+            return
+        try:
+            await self.relink.hold(stream, self._hold)
+        except Exception as error:
+            # Lillecarl/pyterm#881: a refused key is asked again only
+            # when a person asks.
+            self.error = why(error)
+            logger.warning("The link to %s stops trying: %s", self.address, self.error)
+            self.tree.pymux.show_message("%s: %s" % (self.address, self.error))
+            self.say(tuple(link_ended_notice(self.server or self.address, self.error, self.address)))
 
     def say(self, lines: tuple[str, ...] | None) -> None:
         "Put a notice over each pane of this link, or take it away."

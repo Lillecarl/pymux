@@ -195,6 +195,7 @@ MODULES = [
     "view_job",
     "tail_job",
     "connect",
+    "disconnect",
     "sql",
     "wl",
     "launch_browser",
