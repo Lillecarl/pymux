@@ -1,5 +1,5 @@
 """
-A connection over a pywire channel keeps a socket's promises, and a lost
+A connection over a tether channel keeps a socket's promises, and a lost
 carrier costs it nothing. Lillecarl/pyterm#1135.
 """
 

@@ -1,5 +1,5 @@
 """
-The asks one end of a pymux session makes of the other, as `pywire.rpc`
+The asks one end of a pymux session makes of the other, as `tether.rpc`
 calls: each call has a channel of its own, so its answer waits behind
 no frame, and it needs no id of pymux's to find its asker.
 Lillecarl/pyterm#1135.
@@ -12,13 +12,13 @@ from typing import TYPE_CHECKING, Protocol
 
 import anyio
 import msgspec
-from pywire.rpc import CallUnanswered
-from pywire.session import SessionLost
+from tether.rpc import CallUnanswered
+from tether.session import SessionLost
 
 from .base import BrokenPipeError
 
 if TYPE_CHECKING:
-    from pywire.rpc import Calls
+    from tether.rpc import Calls
 
 __all__ = ["Caller", "Calling", "Method", "decode", "encode"]
 
@@ -48,7 +48,7 @@ class Calling(Protocol):
     async def call(self, method: Method, payload: bytes) -> bytes:
         """
         The far handler's answer. `BrokenPipeError` when the connection
-        went first, `pywire.rpc.CallFailed` when the far end failed it.
+        went first, `tether.rpc.CallFailed` when the far end failed it.
         """
         ...
 

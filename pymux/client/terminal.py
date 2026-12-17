@@ -39,8 +39,8 @@ from pyte.modes import PrivateMode
 from pyte.sequences.csi import ask_mode, csi
 from pyte.sequences.kitty_graphics import GRAPHICS_START, Action, Delete, GraphicsCommand, GraphicsKey, Quiet
 from pyte.sequences.kitty_keyboard import ask_flags, pop_flags, push_flags, set_flags
-from pywire.rpc import Calls
-from pywire.session import Channel, LossyChannel, SessionLost
+from tether.rpc import Calls
+from tether.session import Channel, LossyChannel, SessionLost
 
 from pymux.audio import SOUND_LABEL, SOUND_OUTBOX
 from pymux.config import client_options_in, find_configs
@@ -72,8 +72,8 @@ from .uploads import (
 
 if TYPE_CHECKING:
     from prompt_toolkit.output import ColorDepth
-    from pywire.rpc import Handler
-    from pywire.session import Session
+    from tether.rpc import Handler
+    from tether.session import Session
 
     from pymux.graphics.kitty_frames import Rect
 

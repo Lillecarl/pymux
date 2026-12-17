@@ -1,5 +1,5 @@
 """
-Inter process communication between the Pymux server and clients: pywire
+Inter process communication between the Pymux server and clients: tether
 sessions on a unix socket, or a pair of queues in one process.
 """
 

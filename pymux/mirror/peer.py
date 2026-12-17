@@ -40,8 +40,8 @@ from pyte.sequences.file_transfer import Malformed as TransferMalformed
 from pyte.sequences.file_transfer import TransferCommand
 from pyte.sequences.kitty_clipboard import strict_b64decode
 from pyte.sequences.kitty_dnd import DndPacket, Malformed
-from pywire.rpc import Calls
-from pywire.session import Channel, KeyedChannel, SessionLost
+from tether.rpc import Calls
+from tether.session import Channel, KeyedChannel, SessionLost
 
 from ..client.defaults import is_ssh_url
 from ..client.forwards import Forwards
@@ -82,7 +82,7 @@ if TYPE_CHECKING:
     from prompt_toolkit.data_structures import Size
     from pyte.keys.events import KeyProfile
     from pyte.mouse import MouseInput
-    from pywire.rpc import Handler
+    from tether.rpc import Handler
 
     from ..connection.client_state import ClientState
     from ..core.main import Pymux

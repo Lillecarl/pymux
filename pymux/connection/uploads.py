@@ -29,7 +29,7 @@ import anyio
 import msgspec
 from libpymux.protocol import Field, Message, Packet
 from libpymux.wire import encode_json
-from pywire.rpc import CallFailed
+from tether.rpc import CallFailed
 
 from ..files import ArrivingFiles, Whole, save
 from ..pipes.base import BrokenPipeError

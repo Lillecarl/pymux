@@ -1,6 +1,6 @@
 """
 Reach another server's socket, here or over SSH, as one byte stream: one
-channel of a pywire session. Lillecarl/pyterm#1135.
+channel of a tether session. Lillecarl/pyterm#1135.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 import anyio
 import anyio.abc
 from libpymux.dialing import LABEL, LOCAL_LINGER, ChannelStream, hosted, unix_opener
-from pywire.session import SessionLost, Settings
+from tether.session import SessionLost, Settings
 
 from ..client.defaults import is_ssh_url
 from ..client.ssh import CLOSE_SECONDS, open_socket, ssh_opener, ssh_target

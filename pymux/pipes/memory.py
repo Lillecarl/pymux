@@ -21,13 +21,13 @@ from typing import TYPE_CHECKING, override
 import anyio
 from libpymux.protocol import Message
 from libpymux.wire import PacketReader
-from pywire.rpc import CallFailed, NoSuchMethod
+from tether.rpc import CallFailed, NoSuchMethod
 
 from .base import BrokenPipeError, PipeConnection
 from .keyed import MemoryKeyed, keyed_in_memory
 
 if TYPE_CHECKING:
-    from pywire.rpc import Handler
+    from tether.rpc import Handler
 
     from .calls import Method
 
@@ -171,7 +171,7 @@ class MemoryConnection(PipeConnection):
     @override
     async def call(self, method: Method, payload: bytes) -> bytes:
         """
-        The peer's handler, run in this task, as `pywire.rpc` runs it
+        The peer's handler, run in this task, as `tether.rpc` runs it
         there: what it raises fails the call with `CallFailed`.
         """
         if self._closed or self._peer is None or self._peer._closed:

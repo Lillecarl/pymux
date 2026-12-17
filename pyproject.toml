@@ -24,7 +24,7 @@ dependencies = [
     "libpymux",
     # Clients and links reach the server through sessions that outlive
     # their carrier. Lillecarl/pyterm#1135.
-    "pywire",
+    "tether",
     # What a call over a session carries (`pymux/pipes/calls.py`).
     "msgspec",
     # pyte's per-cell loops in Rust, which `pymux/core/main.py` installs

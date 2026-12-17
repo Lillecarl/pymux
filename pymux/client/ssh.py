@@ -56,7 +56,7 @@ from libpymux.dialing import ChannelStream, OpenLink, hosted
 from libpymux.protocol import READ_SIZE, Field, Message, Packet
 from libpymux.wire import MSGPACK, MSGPACK_ZSTD, PacketReader
 from prompt_toolkit.input.vt100 import raw_mode
-from pywire.session import SessionLost, Settings
+from tether.session import SessionLost, Settings
 
 from .audio import AudioClient, sound_devices
 from .command import NO_ANSWER

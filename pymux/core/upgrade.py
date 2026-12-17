@@ -19,7 +19,7 @@ The order:
    costs only what the programs wrote since. **No `await` between the
    pause and the write**, so no pane is read after the write that
    describes it.
-5. Answer the caller, hand the clients' pywire sessions over into a
+5. Answer the caller, hand the clients' tether sessions over into a
    file beside the snapshot (`sessions_of`), make every carried fd
    inheritable, and exec. The new build serves the sessions on and ends
    each connection they held, so each client attaches again on the
@@ -54,7 +54,7 @@ from typing import TYPE_CHECKING
 import anyio
 from libpymux.sockets import socket_directory
 from ptyhost.backends.posix import PosixBackend
-from pywire.session import read_handover
+from tether.session import read_handover
 
 from .. import introspect, log
 from ..commands import CommandException

@@ -101,7 +101,7 @@ async def test_a_server_keeps_json_for_a_client_that_does_not():
 
 
 async def test_a_session_compresses_for_a_client_that_asks():
-    "The socket route, which an ssh channel ends in: a pywire channel. Lillecarl/pyterm#1135."
+    "The socket route, which an ssh channel ends in: a tether channel. Lillecarl/pyterm#1135."
     pymux = Pymux()
     async with pymux.running(), two_ends() as ends:
         ServerConnection(pymux, ends.server)

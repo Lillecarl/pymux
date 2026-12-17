@@ -12,7 +12,7 @@ from contextlib import AbstractAsyncContextManager
 import anyio
 import anyio.abc
 from libpymux.sockets import nobody_answers, socket_directory
-from pywire.mux import Mux, Side
+from tether.mux import Mux, Side
 
 from ..log import logger
 
@@ -61,7 +61,7 @@ def bind_and_listen_on_posix_socket(socket_name: str | None) -> PosixSocketListe
 
 class PosixSocketListener:
     """
-    A bound socket, as pywire `Arrivals`: each client that connects is a
+    A bound socket, as tether `Arrivals`: each client that connects is a
     carrier, HTTP/2 over its socket. Lillecarl/pyterm#1135.
 
     The listener owns the descriptor, because an upgrade carries it across

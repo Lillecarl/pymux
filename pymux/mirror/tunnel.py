@@ -34,7 +34,7 @@ from .dial import dial_beside
 from .program import RemoteProgram
 
 if TYPE_CHECKING:
-    from pywire.session import Channel
+    from tether.session import Channel
 
     from ..core.main import Pymux
     from .peer import Peer

@@ -1,6 +1,6 @@
 """
 A connection that carries the newest value of each key, beside a
-`PipeConnection`: a pywire keyed channel, or its twin in memory.
+`PipeConnection`: a tether keyed channel, or its twin in memory.
 
 A `put` never waits. A value the peer has not taken yet gives way to a
 newer one of the same key, and the peer takes values in the order they
@@ -15,12 +15,12 @@ from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, override
 
 import anyio
-from pywire.session import SessionLost
+from tether.session import SessionLost
 
 from .base import BrokenPipeError
 
 if TYPE_CHECKING:
-    from pywire.session import KeyedChannel
+    from tether.session import KeyedChannel
 
 __all__ = ["ChannelKeyed", "KeyedPipe", "MemoryKeyed", "keyed_in_memory"]
 
@@ -52,7 +52,7 @@ class KeyedPipe(ABC):
 
 
 class ChannelKeyed(KeyedPipe):
-    "A pywire keyed channel."
+    "A tether keyed channel."
 
     def __init__(self, channel: KeyedChannel) -> None:
         self.channel = channel

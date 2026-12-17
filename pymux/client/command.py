@@ -31,7 +31,7 @@ NO_ANSWER_IN = "pymux: %s gave no answer in %g seconds.\n"
 
 
 class CommandClient(Client):
-    "One command to the server on a unix socket, over a pywire session, and its answer."
+    "One command to the server on a unix socket, over a tether session, and its answer."
 
     def __init__(self, socket_name: str) -> None:
         self.socket_name = socket_name

@@ -18,7 +18,7 @@ from libpymux.sockets import servers_newest_first
 from libpymux.wire import PacketReader
 from prompt_toolkit.input.vt100 import raw_mode
 from prompt_toolkit.output.vt100 import Vt100_Output
-from pywire.session import SessionLost
+from tether.session import SessionLost
 
 from .audio import AudioClient, sound_devices
 from .reconnect import draw
@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 
     from libpymux.dialing import ChannelStream
     from prompt_toolkit.output import ColorDepth
-    from pywire.session import Session
+    from tether.session import Session
 
 #: How often a client waiting for a restarted server tries the socket,
 #: in seconds.
@@ -67,7 +67,7 @@ __all__ = [
 
 class PosixClient(TerminalClient):
     """
-    A client that reaches the server over a unix socket, on a pywire
+    A client that reaches the server over a unix socket, on a tether
     session (`libpymux.dialing`). Lillecarl/pyterm#1135.
 
     The socket is what makes a client and a server two processes. See

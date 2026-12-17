@@ -73,7 +73,7 @@ async def test_each_end_of_a_peer_link_reads_the_other(two_servers):
 
 
 async def test_a_client_over_ssh_answers_on_its_session(monkeypatch):
-    "The call goes over the pywire session the SSH client dialed. Lillecarl/pyterm#1135."
+    "The call goes over the tether session the SSH client dialed. Lillecarl/pyterm#1135."
     async with attached(monkeypatch) as it:
         await it.until(lambda: len(it.pymux.connections) == 1, "the attach")
         (connection,) = it.pymux.connections

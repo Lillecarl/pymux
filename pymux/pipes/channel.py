@@ -1,5 +1,5 @@
 """
-A connection over one ordered pywire channel. Lillecarl/pyterm#1135.
+A connection over one ordered tether channel. Lillecarl/pyterm#1135.
 
 Each `write` is one message, and its bytes are what a socket would carry:
 the packet's own framing, and the zstd stream once one turned it. So the
@@ -15,7 +15,7 @@ import anyio
 from libpymux.dialing import LABEL
 from libpymux.protocol import Message
 from libpymux.wire import Compressor, PacketReader
-from pywire.session import SessionLost
+from tether.session import SessionLost
 
 from .base import BrokenPipeError, PipeConnection
 from .calls import Caller
@@ -23,7 +23,7 @@ from .keyed import ChannelKeyed
 from .lossy import LossyPipe
 
 if TYPE_CHECKING:
-    from pywire.session import Channel
+    from tether.session import Channel
 
     from .calls import Method
 

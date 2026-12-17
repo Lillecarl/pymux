@@ -10,7 +10,7 @@ from collections import deque
 from typing import TYPE_CHECKING
 
 import anyio
-from pywire.session import SessionLost
+from tether.session import SessionLost
 
 if TYPE_CHECKING:
     from libpymux.dialing import ChannelStream

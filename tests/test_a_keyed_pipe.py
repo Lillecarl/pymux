@@ -1,5 +1,5 @@
 """
-A keyed pipe carries each key's newest value, on both routes: a pywire
+A keyed pipe carries each key's newest value, on both routes: a tether
 keyed channel, and its twin in memory. Lillecarl/pyterm#1135.
 """
 

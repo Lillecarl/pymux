@@ -1,5 +1,5 @@
 """
-Packets on a pywire lossy channel, beside a `ChannelConnection`: the
+Packets on a tether lossy channel, beside a `ChannelConnection`: the
 newest arrive in order, and a send never waits. A full outbox lets its
 oldest packet go, and a lost carrier takes what it held.
 
@@ -15,12 +15,12 @@ from typing import TYPE_CHECKING
 import anyio
 from libpymux.protocol import Message
 from libpymux.wire import decode_value, encode_value
-from pywire.session import SessionLost
+from tether.session import SessionLost
 
 from .base import BrokenPipeError
 
 if TYPE_CHECKING:
-    from pywire.session import LossyChannel
+    from tether.session import LossyChannel
 
 __all__ = ["LossyPipe"]
 

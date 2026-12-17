@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 import anyio
 import msgspec
-from pywire.rpc import CallFailed
+from tether.rpc import CallFailed
 
 from .. import log
 from ..pipes.base import BrokenPipeError

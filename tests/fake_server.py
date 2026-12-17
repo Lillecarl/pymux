@@ -12,14 +12,14 @@ import threading
 import anyio
 import anyio.from_thread
 import anyio.lowlevel
-from pywire.mux import MuxArrivals
-from pywire.session import SessionLost, SessionServer
+from tether.mux import MuxArrivals
+from tether.session import SessionLost, SessionServer
 
 
 class FakeServer:
     """
     A unix socket that answers one command on each channel and closes it,
-    the way the real server does: over a pywire session, on a loop of its
+    the way the real server does: over a tether session, on a loop of its
     own in a thread. Lillecarl/pyterm#1135.
     """
 

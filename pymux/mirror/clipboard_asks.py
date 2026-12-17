@@ -16,14 +16,14 @@ from typing import TYPE_CHECKING
 
 import anyio
 import msgspec
-from pywire.rpc import CallFailed
+from tether.rpc import CallFailed
 
 from ..enums import Clipboard
 from ..pipes.base import BrokenPipeError
 from ..pipes.calls import Method, decode, encode
 
 if TYPE_CHECKING:
-    from pywire.rpc import Handler
+    from tether.rpc import Handler
 
     from ..core.main import Pymux
     from ..pipes.calls import Calling

@@ -4,7 +4,7 @@ session, where `tests/test_a_session_on_a_pyte_screen.py` judges the
 screen with no transport at all. Lillecarl/pyterm#483.
 
 The server listens on a socket and the viewer's stream is a dialed
-pywire session, the route `pymux web` takes. Lillecarl/pyterm#1135.
+tether session, the route `pymux web` takes. Lillecarl/pyterm#1135.
 """
 
 from __future__ import annotations

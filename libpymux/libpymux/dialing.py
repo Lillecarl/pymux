@@ -1,5 +1,5 @@
 """
-How a caller reaches a pymux server: a pywire session over its socket.
+How a caller reaches a pymux server: a tether session over its socket.
 
 Each connection is one ordered channel labelled `LABEL`, and its bytes are
 what a socket carried: the same packets, framed the same way. The server
@@ -14,9 +14,9 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
 import anyio
 import anyio.abc
-from pywire.carrier import Carrier
-from pywire.mux import Mux, Side
-from pywire.session import Channel, Session, SessionLost, Settings
+from tether.carrier import Carrier
+from tether.mux import Mux, Side
+from tether.session import Channel, Session, SessionLost, Settings
 
 __all__ = [
     "LABEL",

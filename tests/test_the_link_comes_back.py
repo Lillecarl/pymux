@@ -27,8 +27,8 @@ import anyio
 import pytest
 from fairclock import Deadline
 from libpymux.protocol import Field, Packet
-from pywire.session import Settings
 from test_ssh_client import create_key
+from tether.session import Settings
 
 from pymux.client import reconnect as reconnect_module
 from pymux.client import relink

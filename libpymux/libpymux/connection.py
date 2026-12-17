@@ -1,7 +1,7 @@
 """
 The wire between a caller and a pymux server.
 
-A pymux server listens on a unix socket, and serves pywire sessions on it
+A pymux server listens on a unix socket, and serves tether sessions on it
 (`dialing.py`). Client and server exchange JSON objects over a channel,
 and a NUL byte ends each one.
 

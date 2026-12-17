@@ -13,7 +13,7 @@ knowing what a style table is.
 
 **anyio, like the rest of pyterm.** A caller that relays to a browser
 is a web server and already runs a loop, so this is one channel of a
-pywire session (`dialing.py`): one bidirectional stream, sent and
+tether session (`dialing.py`): one bidirectional stream, sent and
 received on.
 """
 

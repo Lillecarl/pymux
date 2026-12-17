@@ -38,7 +38,7 @@ from libpymux.dialing import ChannelStream, dialing_unix
 from libpymux.protocol import Field, Packet
 from libpymux.wire import PacketReader, encode_json, encode_msgpack
 from prompt_toolkit.output import ColorDepth
-from pywire.session import LossyChannel
+from tether.session import LossyChannel
 
 from pymux.audio import SOUND_LABEL, SOUND_OUTBOX, programs
 from pymux.client.audio import AudioClient, PipeWireDevices

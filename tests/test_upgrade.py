@@ -28,9 +28,9 @@ from libpymux.dialing import LOCAL_LINGER, ChannelStream, dialing_unix
 from libpymux.protocol import Field, Framer, Packet
 from libpymux.sockets import socket_directory
 from libpymux.wire import encode_json
-from pywire.session import Settings
 from test_jobs_over_the_socket import CLI_TIMEOUT, _wait_for_server, cli
 from test_ssh_client import create_ssh_server
+from tether.session import Settings
 
 from pymux.mirror.dial import dial, dial_beside
 

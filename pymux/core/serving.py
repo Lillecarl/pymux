@@ -19,8 +19,8 @@ from typing import TYPE_CHECKING
 
 import anyio
 from libpymux.dialing import LABEL
-from pywire.rpc import Calls
-from pywire.session import AnyChannel, Channel, Session, SessionLost, SessionServer
+from tether.rpc import Calls
+from tether.session import AnyChannel, Channel, Session, SessionLost, SessionServer
 
 from .. import introspect
 from ..client.memory import MemoryClient
@@ -36,7 +36,7 @@ from ..pipes.memory import connect_in_memory
 
 if TYPE_CHECKING:
     from prompt_toolkit.output import ColorDepth
-    from pywire.rpc import Handler
+    from tether.rpc import Handler
 
     from ..pipes.base import PipeConnection
     from ..pipes.posix import PosixSocketListener

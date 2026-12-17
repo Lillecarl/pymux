@@ -1,5 +1,5 @@
 """
-A client's connection and the server's, over a pywire session whose
+A client's connection and the server's, over a tether session whose
 carrier a test can stall, resume and cut. Lillecarl/pyterm#1135.
 """
 
@@ -10,10 +10,10 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
 import anyio
-from pywire.carrier import Carrier
-from pywire.inproc import Faults, pipe
-from pywire.mux import Mux, Side
-from pywire.session import Session, SessionServer
+from tether.carrier import Carrier
+from tether.inproc import Faults, pipe
+from tether.mux import Mux, Side
+from tether.session import Session, SessionServer
 
 from pymux.pipes.channel import LABEL, ChannelConnection
 
