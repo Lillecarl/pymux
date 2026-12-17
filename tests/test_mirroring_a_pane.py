@@ -28,7 +28,8 @@ from libpymux.protocol import (
     Packet,
     peer_upgrade,
 )
-from libpymux.wire import MSGPACK, decode_value, encode_json
+from libpymux.wire import MSGPACK, decode_value, encode_json, encode_value
+from prompt_toolkit.data_structures import Size
 from ptterm.control import TerminalControl
 from pyte.mouse import MouseAction
 
@@ -39,6 +40,7 @@ from pymux.core.main import Pymux
 from pymux.mirror.peer import Peer
 from pymux.mirror.sink import MirrorSink
 from pymux.mirror.source import PANE_LABEL
+from pymux.mirror.tree import SIZES_KEY
 from pymux.pipes.base import BrokenPipeError
 from pymux.pipes.keyed import MemoryKeyed
 from pymux.pipes.memory import MemoryConnection, connect_in_memory
@@ -137,6 +139,8 @@ class PeerEnd:
         self.tasks = tasks
         #: The label of each ordered connection the owner opened beside the link.
         self.beside: list[str] = []
+        #: The tree's keyed pipe, once the owner opened it.
+        self.keyed: MemoryKeyed | None = None
         self._send, self._receive = anyio.create_memory_object_stream[Message](math.inf)
         tasks.start_soon(self._pump, link)
         tasks.start_soon(self._accept)
@@ -158,6 +162,7 @@ class PeerEnd:
             while True:
                 label, end = await self.link.accept_beside()
                 if isinstance(end, MemoryKeyed):
+                    self.keyed = end
                     self.tasks.start_soon(self._pump_keyed, end)
                     continue
                 self.beside.append(label)
@@ -463,6 +468,37 @@ async def test_a_stalled_link_holds_up_no_tree(pymux):
                         break
         assert not flowing.is_set()
         flowing.set()
+        pymux.stop()
+
+
+async def test_the_owner_takes_the_peer_sizes_off_the_tree_pipe(pymux):
+    "The peer puts the room each window has there on the tree's keyed pipe, and the owner lays the window out for it."
+    pane, _owner = the_control(pymux)
+
+    async with pymux.running():
+        connection, client_end = open_link(pymux, pane)
+        with fair_anyio.fail_after(5):
+            while connection.peer is None or client_end.keyed is None:
+                await anyio.sleep(0.01)
+        link, keyed = connection.peer, client_end.keyed
+        (session,) = pymux.sessions
+        (window,) = session.arrangement.windows
+        window_id = int(window.window_id)
+        keyed.put(
+            SIZES_KEY,
+            encode_value({Field.CMD: Packet.PEER_SIZES, Field.SIZES: [[window_id, 11, 33]]}, compress=False),
+        )
+        with fair_anyio.fail_after(5):
+            while link not in pymux.planes.peer_rooms:
+                await anyio.sleep(0.01)
+        assert pymux.planes.peer_rooms[link] == {window.window_id: Size(rows=11, columns=33)}
+        assert window.peer_watched
+
+        keyed.put(SIZES_KEY, encode_value({Field.CMD: Packet.PEER_SIZES, Field.SIZES: []}, compress=False))
+        with fair_anyio.fail_after(5):
+            while link in pymux.planes.peer_rooms:
+                await anyio.sleep(0.01)
+        assert not window.peer_watched
         pymux.stop()
 
 

@@ -31,7 +31,7 @@ from libpymux.protocol import (
     capabilities_in_common,
     capabilities_named,
 )
-from libpymux.wire import MSGPACK_ZSTD, choose, encode_json, encode_msgpack, encode_value
+from libpymux.wire import MSGPACK_ZSTD, choose, decode_value, encode_json, encode_msgpack, encode_value
 from prompt_toolkit.data_structures import Size
 from ptterm import Terminal
 from pyte.keep import Keep
@@ -58,7 +58,7 @@ from .files import LinkFiles
 from .plugin_messages import PluginAsks, plugin_answer
 from .source import MirrorSource
 from .traffic import Side, Traffic
-from .tree import TREE_KEY, TREE_LABEL, Tree, status_key, tree_of
+from .tree import SIZES_KEY, TREE_KEY, TREE_LABEL, Tree, status_key, tree_of
 from .window_source import MirrorWindowSource
 
 if TYPE_CHECKING:
@@ -437,24 +437,39 @@ class PeerLink:
         except BrokenPipeError:
             return
         try:
-            for pane in list(self.connection.pymux.panes_by_id.values()):
-                self.send_program_status(pane)
-            await self._watched.wait()
-            while not self.connection.closed:
-                packet = self._tree_now()
-                if packet is not None:
-                    self._put_value(pipe, TREE_KEY, packet)
-                    # Put after the tree, which has the panes to put them on.
-                    for pane in list(self.connection.pymux.panes_by_id.values()):
-                        self.send_program_status(pane)
-                with anyio.move_on_after(TREE_EVERY):
-                    await self._tree_changed.wait()
-                self._tree_changed = anyio.Event()
-                await anyio.sleep(TREE_SETTLE)
+            async with anyio.create_task_group() as tasks:
+                tasks.start_soon(self._read_sizes, pipe)
+                for pane in list(self.connection.pymux.panes_by_id.values()):
+                    self.send_program_status(pane)
+                await self._watched.wait()
+                while not self.connection.closed:
+                    packet = self._tree_now()
+                    if packet is not None:
+                        self._put_value(pipe, TREE_KEY, packet)
+                        # Put after the tree, which has the panes to put them on.
+                        for pane in list(self.connection.pymux.panes_by_id.values()):
+                            self.send_program_status(pane)
+                    with anyio.move_on_after(TREE_EVERY):
+                        await self._tree_changed.wait()
+                    self._tree_changed = anyio.Event()
+                    await anyio.sleep(TREE_SETTLE)
+                tasks.cancel_scope.cancel()
         finally:
             pipe.close()
             self.tree_pipe = None
             self.mirrors_sent += pipe.bytes_out
+
+    async def _read_sizes(self, pipe: KeyedPipe) -> None:
+        "Take the room the peer has for each window, each time it puts it on the tree's pipe."
+        with suppress(BrokenPipeError):
+            while True:
+                key, value = await pipe.receive()
+                if key != SIZES_KEY or value is None:
+                    continue
+                packet = decode_value(value)
+                if isinstance(packet, dict):
+                    self.traffic.received(Packet.PEER_SIZES)
+                    self._on_sizes(packet)
 
     def _tree_now(self) -> Message | None:
         "The tree as it stands, or None when the peer has it and owes no answer."
@@ -817,7 +832,6 @@ class PeerLink:
                 return True
         return False
 
-    @_PACKETS.handles(Packet.PEER_SIZES)
     def _on_sizes(self, packet: Message) -> None:
         self._sized(
             {

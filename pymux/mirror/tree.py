@@ -57,6 +57,7 @@ if TYPE_CHECKING:
     from .peer import Peer
 
 __all__ = [
+    "SIZES_KEY",
     "TREE_KEY",
     "TREE_LABEL",
     "TREE_ROWS",
@@ -69,10 +70,13 @@ __all__ = [
 ]
 
 #: The label of the keyed pipe the owner opens beside the link, which
-#: carries the tree and each pane's program status. Lillecarl/pyterm#1135.
+#: carries the tree and each pane's program status, and back from the
+#: peer the room each window has there. Lillecarl/pyterm#1135.
 TREE_LABEL: Final = "pymux-tree"
 #: The key of the tree on it.
 TREE_KEY: Final = "tree"
+#: The key of the peer's window sizes on it.
+SIZES_KEY: Final = "sizes"
 
 
 def status_key(pane_id: int) -> str:

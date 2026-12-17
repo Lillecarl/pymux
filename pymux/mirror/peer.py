@@ -29,7 +29,7 @@ from libpymux.protocol import (
     capabilities_named,
     peer_upgrade,
 )
-from libpymux.wire import MSGPACK, MSGPACK_ZSTD, PacketReader, decode_value, encode_json
+from libpymux.wire import MSGPACK, MSGPACK_ZSTD, PacketReader, decode_value, encode_json, encode_value
 from prompt_toolkit.application.current import set_app
 from prompt_toolkit.clipboard import ClipboardData
 from pyte.keep import Keep
@@ -68,7 +68,7 @@ from .program import HOLD_FOR_FRESH, RemoteProgram
 from .rows import server_label
 from .source import PANE_LABEL
 from .traffic import Side, Traffic
-from .tree import TREE_LABEL, MirrorTree
+from .tree import SIZES_KEY, TREE_LABEL, MirrorTree
 from .tunnel import Tunnels
 
 if TYPE_CHECKING:
@@ -434,6 +434,8 @@ class Peer:
         "sinks": Keep.DROPPED,
         "_panes": Keep.DROPPED,
         "_held_status": Keep.DROPPED,
+        "_tree_pipe": Keep.DROPPED,
+        "_sizes": Keep.DROPPED,
         "told": Keep.DROPPED,
         "copies": Keep.DROPPED,
         "connected": Keep.DROPPED,
@@ -472,6 +474,10 @@ class Peer:
         self._panes: dict[int, ChannelConnection] = {}
         #: Program status the owner sent for a pane the tree does not hold yet (`_read_tree`).
         self._held_status: dict[int, Message] = {}
+        #: The tree's pipe of the link now, which carries `_sizes` back.
+        self._tree_pipe: KeyedPipe | None = None
+        #: The room each window has here, encoded (`tell_sizes`): each new tree pipe gets it.
+        self._sizes: bytes | None = None
         #: What this side told the owner and still holds, which every
         #: new link hears again (`_hello`).
         self.told = Told(self.send)
@@ -724,14 +730,27 @@ class Peer:
         return packet
 
     def tell_sizes(self, sizes: dict[int, Size]) -> None:
-        "Tell the owner the room each of its windows has here, when that changed."
-        self.told.say(
-            ("sizes",),
+        "Tell the owner the room each of its windows has here, when that changed, on the tree's pipe."
+        encoded = encode_value(
             {
                 Field.CMD: Packet.PEER_SIZES,
                 Field.SIZES: [[window_id, size.rows, size.columns] for window_id, size in sorted(sizes.items())],
             },
+            compress=False,
         )
+        if encoded == self._sizes:
+            return
+        self._sizes = encoded
+        self._put_sizes()
+
+    def _put_sizes(self) -> None:
+        pipe, encoded = self._tree_pipe, self._sizes
+        if pipe is None or encoded is None:
+            return
+        with suppress(BrokenPipeError):
+            pipe.put(SIZES_KEY, encoded)
+            self.traffic.sent(Packet.PEER_SIZES, len(encoded))
+            self.tree.pymux.peers.bytes_up += len(SIZES_KEY) + len(encoded)
 
     @property
     def watching(self) -> bool:
@@ -968,8 +987,10 @@ class Peer:
         """
         Take the tree and each pane's program status until the pipe ends.
         A status can arrive before a tree that has its pane, so it waits
-        in `_held_status` for the tree.
+        in `_held_status` for the tree. This side's sizes go back on it.
         """
+        self._tree_pipe = pipe
+        self._put_sizes()
         try:
             while True:
                 before = pipe.bytes_in
@@ -994,6 +1015,8 @@ class Peer:
             pass
         finally:
             pipe.close()
+            if self._tree_pipe is pipe:
+                self._tree_pipe = None
 
     async def _read_pane(self, pipe: ChannelConnection) -> None:
         """
