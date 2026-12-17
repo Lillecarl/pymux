@@ -124,7 +124,7 @@ class PipeConnection(ABC):
     #: Lillecarl/pyterm#587.
     holds_frames_while_behind = False
 
-    async def drained(self) -> None:
+    async def writable(self) -> None:
         "Wait until `outstanding` is zero."
 
 

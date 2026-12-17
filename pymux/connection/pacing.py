@@ -117,7 +117,7 @@ class FramePacing:
         window frame answered, for a client that answers, and the
         socket empty. Lillecarl/pyterm#643.
         """
-        await self.client.connection.pipe_connection.drained()
+        await self.client.connection.pipe_connection.writable()
         if self.client.graphics.windows.frame_room is not None:
             await self.frames_all_shown()
 

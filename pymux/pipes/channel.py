@@ -58,8 +58,11 @@ class ChannelConnection(PipeConnection):
         self._reader = PacketReader()
         self._ready: deque[Message] = deque()
         self._closed = False
-        #: Bytes given to `write` that the channel's outbox has not taken yet.
+        #: Bytes given to `write` that the channel's outbox has not taken yet,
+        #: and set while there are none.
         self._waiting = 0
+        self._nothing_waits = anyio.Event()
+        self._nothing_waits.set()
         #: One write at a time, sound first, so the zstd stream holds the
         #: packets in the order they go out. Lillecarl/pyterm#659.
         self._turns = Turns()
@@ -73,11 +76,21 @@ class ChannelConnection(PipeConnection):
         return self._waiting + self.channel.unwritten
 
     @override
-    async def drained(self) -> None:
-        while self.outstanding and not self._closed:
+    async def writable(self) -> None:
+        """
+        Until every write so far is on a carrier, or the channel ended. A
+        write still on its way (a thread compresses it, or it waits its
+        turn) is waited for here: the channel alone reads written out then.
+        """
+        while not self._closed:
+            if self._waiting:
+                await self._nothing_waits.wait()
+                continue
             try:
                 await self.channel.writable()
             except _GONE:
+                return
+            if not self._waiting:
                 return
 
     @override
@@ -105,6 +118,8 @@ class ChannelConnection(PipeConnection):
         if self._closed or self.outstanding > TOO_SLOW_BYTES:
             raise BrokenPipeError
         self._waiting += len(frame)
+        if self._nothing_waits.is_set():
+            self._nothing_waits = anyio.Event()
         try:
             async with self._turns.turn(urgent):
                 wire = await self._compressed(frame) if self._compressor is not None else frame
@@ -119,6 +134,8 @@ class ChannelConnection(PipeConnection):
                     self._compressor = Compressor()
         finally:
             self._waiting -= len(frame)
+            if not self._waiting:
+                self._nothing_waits.set()
 
     async def _compressed(self, data: bytes) -> bytes:
         assert self._compressor is not None
@@ -132,6 +149,7 @@ class ChannelConnection(PipeConnection):
         if self._closed:
             return
         self._closed = True
+        self._nothing_waits.set()
         self.channel.close()
 
     @override

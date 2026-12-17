@@ -114,18 +114,18 @@ class MemoryConnection(PipeConnection):
         return self._peer.held_for_terminal() if self._peer is not None else 0
 
     @override
-    async def drained(self) -> None:
+    async def writable(self) -> None:
         while self.outstanding and not self._closed:
             if self._emptied is None:
                 self._emptied = anyio.Event()
             await self._emptied.wait()
 
     def terminal_took_all(self) -> None:
-        "The client on this end has nothing left for its terminal: wake the peer's `drained`."
+        "The client on this end has nothing left for its terminal: wake the peer's `writable`."
         if self._peer is not None:
-            self._peer._wake_drained()
+            self._peer._wake_writable()
 
-    def _wake_drained(self) -> None:
+    def _wake_writable(self) -> None:
         if self._emptied is not None:
             self._emptied.set()
             self._emptied = None
@@ -155,10 +155,10 @@ class MemoryConnection(PipeConnection):
             return
         self._closed = True
         self._send.close()
-        self._wake_drained()
+        self._wake_writable()
         if self._peer is not None:
             self._peer._send.close()
-            self._peer._wake_drained()
+            self._peer._wake_writable()
 
 
 def connect_in_memory() -> tuple[MemoryConnection, MemoryConnection]:

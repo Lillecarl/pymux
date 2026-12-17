@@ -64,7 +64,7 @@ async def test_a_linger_returns_once_the_peer_closes_too() -> None:
             ends.client.close()
 
 
-async def test_outstanding_counts_what_the_lane_has_not_taken_and_drained_waits_for_it() -> None:
+async def test_outstanding_counts_what_the_lane_has_not_taken_and_writable_waits_for_it() -> None:
     frame = encode_json({Field.CMD: Packet.OUT, Field.DATA: "x" * 100_000})
     with anyio.fail_after(10):
         async with two_ends() as ends:
@@ -75,8 +75,28 @@ async def test_outstanding_counts_what_the_lane_has_not_taken_and_drained_waits_
             ends.faults[-1].resume()
             for _ in range(5):
                 await ends.server.read()
-            await ends.client.drained()
+            await ends.client.writable()
             assert ends.client.outstanding == 0
+
+
+async def test_writable_waits_out_a_frame_compressed_in_a_thread() -> None:
+    """
+    The frame is not on the channel yet while a thread compresses it, and
+    the channel is written out. `writable` waits on the write, and never
+    spins the loop the thread needs to hand its result back.
+    """
+    turn = {Field.CMD: Packet.WIRE, Field.WIRE: MSGPACK_ZSTD}
+    big = {Field.CMD: Packet.OUT, Field.DATA: "".join("%08d" % n for n in range(COMPRESS_IN_A_THREAD))}
+    with anyio.fail_after(10):
+        async with two_ends() as ends, anyio.create_task_group() as tasks:
+            await ends.server.write(encode_json(turn), compress_after=True)
+            await ends.server.writable()
+            tasks.start_soon(ends.server.write, encode_msgpack(big))
+            await anyio.lowlevel.checkpoint()
+            assert ends.server.outstanding > 0
+            await ends.server.writable()
+            assert ends.server.outstanding == 0
+            assert [await ends.client.read() for _ in range(2)] == [turn, big]
 
 
 async def test_one_packet_larger_than_the_bound_goes_through() -> None:
