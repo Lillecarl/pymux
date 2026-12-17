@@ -94,6 +94,16 @@ class ChannelConnection(PipeConnection):
                 return
 
     @override
+    async def open_beside(self, label: str) -> ChannelConnection:
+        "A channel of the same session: the peer takes it from the session's `accept`."
+        if self._closed:
+            raise BrokenPipeError
+        try:
+            return ChannelConnection(await self.channel.session.open(label))
+        except _GONE:
+            raise BrokenPipeError from None
+
+    @override
     async def read(self) -> Message:
         while not self._ready:
             if self._closed:

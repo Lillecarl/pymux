@@ -2,12 +2,12 @@
 The owner's side of a peer link: one connection from another server,
 which mirrors any number of this server's panes.
 
-**One link per peer, not one connection per pane.** Everything a peer
-hears of this server travels on it: the mirrors, and what is not a
-pane's screen at all. One writer drains one queue. A mirror's frame
-waits in it as a mark and is built when the writer reaches it
-(`MirrorSource.frame`), so a peer that cannot keep up holds up the link
-and is then sent the newest page.
+**One link per peer, and one connection beside it per mirror.** What
+is not a pane's page travels on the link: one writer drains one queue,
+and the tree waits in it as a mark that is built when the writer
+reaches it. Each mirror's frames go on its own connection
+(`MirrorSource.run`), so a pane that cannot keep up holds up nothing
+else. Lillecarl/pyterm#1135.
 """
 
 from __future__ import annotations
@@ -61,11 +61,15 @@ from .tree import Tree, tree_of
 from .window_source import MirrorWindowSource
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from pyte.kitty_clipboard import ClipboardWrite
     from pyte.sequences.kitty_dnd import DndPacket
 
     from pymux.connection.server import ServerConnection
     from pymux.core.pane import Pane
+
+    from ..pipes.base import PipeConnection
 
 __all__ = ["PeerLink"]
 
@@ -91,12 +95,12 @@ _TREE_TURN: Final = _TreeTurn()
 
 class _Queued(NamedTuple):
     """
-    One entry of a link's queue: a packet, or the mirror whose frame or
-    the tree that is built when its turn comes; whether the stream turns
-    to zstd after it; its kind; and when it went in.
+    One entry of a link's queue: a packet, or the tree that is built when
+    its turn comes; whether the stream turns to zstd after it; its kind;
+    and when it went in.
     """
 
-    entry: MirrorSource | _TreeTurn | bytes
+    entry: _TreeTurn | bytes
     compress_after: bool
     kind: str
     at: float
@@ -119,6 +123,8 @@ class PeerLink:
         "sources": Keep.DROPPED,
         "windows": Keep.DROPPED,
         "_queue": Keep.DROPPED,
+        "wire": Keep.DROPPED,
+        "mirrors_sent": Keep.DROPPED,
         "_ready": Keep.DROPPED,
         "terminal": Keep.DROPPED,
         "last_used": Keep.DROPPED,
@@ -192,10 +198,14 @@ class PeerLink:
         self._ready = anyio.Event()
         #: What the link carried, by kind (`link_traffic`).
         self.traffic = Traffic(host or "a peer", Side.SERVED)
+        #: The bytes the mirrors' connections that ended sent (`bytes_out`).
+        self.mirrors_sent = 0
 
         # The `wire` packet goes first in this queue, so nothing encoded
         # after the turn can be written before it.
         wire = choose(offered, connection.pipe_connection.can_compress)
+        #: What the link turned to, which each mirror's connection turns to too.
+        self.wire = wire if connection.encode is encode_json else None
         if wire is not None and connection.encode is encode_json:
             self._put(encode_json({Field.CMD: Packet.WIRE, Field.WIRE: wire}), Packet.WIRE, wire == MSGPACK_ZSTD)
             connection.encode = encode_msgpack
@@ -214,17 +224,26 @@ class PeerLink:
         "Whether the link carries `capability`."
         return capability in self.capabilities
 
+    @property
+    def bytes_out(self) -> int:
+        "What the link and the mirrors' connections beside it sent, as the wire carried it."
+        live = sum(source.pipe.bytes_out for source in self.sources.values() if source.pipe is not None)
+        return self.connection.pipe_connection.bytes_out + self.mirrors_sent + live
+
     def queue(self, packet: Message) -> None:
         "Encode a packet now and queue it behind the others."
         encoded = self.connection.encode(packet)
         self.traffic.queued(packet.get(Field.CMD), len(encoded))
         self._put(encoded, packet.get(Field.CMD))
 
-    def queue_frame(self, source: MirrorSource) -> None:
-        "Queue a frame of `source`, built when the writer reaches it."
-        self._put(source, Packet.MIRROR_FRAME)
+    async def turn(self, pipe: PipeConnection) -> Callable[[Message], bytes]:
+        "Turn a mirror's connection to the link's format, and say how to encode for it."
+        if self.wire is None:
+            return encode_json
+        await pipe.write(encode_json({Field.CMD: Packet.WIRE, Field.WIRE: self.wire}), self.wire == MSGPACK_ZSTD)
+        return encode_msgpack
 
-    def _put(self, entry: MirrorSource | _TreeTurn | bytes, kind: object, compress_after: bool = False) -> None:
+    def _put(self, entry: _TreeTurn | bytes, kind: object, compress_after: bool = False) -> None:
         self._queue.append(_Queued(entry, compress_after, str(kind), time.monotonic()))
         self._ready.set()
 
@@ -246,12 +265,7 @@ class PeerLink:
                     continue
                 queued = self._queue.popleft()
                 entry = queued.entry
-                if isinstance(entry, MirrorSource):
-                    encoded = self._frame_of(entry)
-                elif isinstance(entry, _TreeTurn):
-                    encoded = self._tree_now()
-                else:
-                    encoded = entry
+                encoded = self._tree_now() if isinstance(entry, _TreeTurn) else entry
                 if encoded is None:
                     continue
                 self.traffic.sent(queued.kind, len(encoded))
@@ -264,18 +278,6 @@ class PeerLink:
         finally:
             logger.info("A peer link ends, after mirroring %d panes.", len(self.sources))
             self.close()
-
-    def _frame_of(self, source: MirrorSource) -> bytes | None:
-        if self.sources.get(source.pane.pane_id) is not source:
-            return None
-        try:
-            packet = source.frame()
-            return None if packet is None else self.connection.encode(packet)
-        except Exception:
-            # One pane whose page cannot be sent ends its own mirror, not the link.
-            logger.exception("Sending pane %s to a peer failed.", source.pane.pane_id)
-            self.lost(source)
-            return None
 
     def hears(self, pane: Pane) -> bool:
         "Whether the OSC sequences of `pane` go to this peer."

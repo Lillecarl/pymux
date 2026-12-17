@@ -127,6 +127,14 @@ class PipeConnection(ABC):
     async def writable(self) -> None:
         "Wait until `outstanding` is zero."
 
+    async def open_beside(self, label: str) -> PipeConnection:
+        """
+        Another connection to the same peer, ordered on its own, so what
+        it carries waits for nothing on this one. BrokenPipeError when
+        this route has none, or the connection is gone.
+        """
+        raise BrokenPipeError
+
 
 class BrokenPipeError(Exception):
     "Raised when trying to write to or read from a broken pipe."

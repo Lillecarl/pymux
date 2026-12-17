@@ -668,7 +668,7 @@ async def test_the_link_counts_what_crosses_it(two_servers):
     control = here.terminal.terminal_control
     await until(lambda: "counted on the way" in "".join(rows_of(control)), "the mirror follows the owner")
     (link,) = owner.peer_links()
-    sent = link.connection.pipe_connection
+    sent = link
     await until(
         lambda: peer.peers.bytes_down == sent.bytes_out,
         "every byte sent arrives",

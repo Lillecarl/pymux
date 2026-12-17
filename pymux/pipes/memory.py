@@ -59,6 +59,10 @@ class MemoryConnection(PipeConnection):
         self.bytes_in = 0
         #: Set, and let go, when the peer's terminal took all it held.
         self._emptied: anyio.Event | None = None
+        #: The connections the peer opened beside this one, with their labels.
+        self._beside_send, self._beside = anyio.create_memory_object_stream[tuple[str, MemoryConnection]](
+            max_buffer_size=float("inf")
+        )
 
     def _join(self, peer: MemoryConnection) -> None:
         self._peer = peer
@@ -120,6 +124,25 @@ class MemoryConnection(PipeConnection):
                 self._emptied = anyio.Event()
             await self._emptied.wait()
 
+    @override
+    async def open_beside(self, label: str) -> MemoryConnection:
+        "A new pair of ends: the peer takes the far one from `accept_beside`."
+        if self._closed or self._peer is None or self._peer._closed:
+            raise BrokenPipeError
+        near, far = connect_in_memory()
+        try:
+            self._peer._beside_send.send_nowait((label, far))
+        except anyio.BrokenResourceError, anyio.ClosedResourceError:
+            raise BrokenPipeError from None
+        return near
+
+    async def accept_beside(self) -> tuple[str, MemoryConnection]:
+        "The next connection the peer opened beside this one, and its label. BrokenPipeError once either end closed."
+        try:
+            return await self._beside.receive()
+        except anyio.EndOfStream, anyio.ClosedResourceError:
+            raise BrokenPipeError from None
+
     def terminal_took_all(self) -> None:
         "The client on this end has nothing left for its terminal: wake the peer's `writable`."
         if self._peer is not None:
@@ -155,9 +178,11 @@ class MemoryConnection(PipeConnection):
             return
         self._closed = True
         self._send.close()
+        self._beside_send.close()
         self._wake_writable()
         if self._peer is not None:
             self._peer._send.close()
+            self._peer._beside_send.close()
             self._peer._wake_writable()
 
 

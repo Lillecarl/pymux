@@ -40,7 +40,7 @@ from pyte.sequences.file_transfer import Malformed as TransferMalformed
 from pyte.sequences.file_transfer import TransferCommand
 from pyte.sequences.kitty_clipboard import strict_b64decode
 from pyte.sequences.kitty_dnd import DndPacket, Malformed
-from pywire.session import SessionLost
+from pywire.session import Channel, SessionLost
 
 from ..client.defaults import is_ssh_url
 from ..client.forwards import Forwards
@@ -54,6 +54,8 @@ from ..enums import Clipboard, Woke
 from ..graphics.kitty_frames import decoders
 from ..log import logger
 from ..options.tables import PeerCopyRow, PeerPlaceRow
+from ..pipes.base import BrokenPipeError
+from ..pipes.channel import ChannelConnection
 from ..wayland.browsers import BrowserRefused
 from ..wayland.window_pane import WindowWidget
 from .clipboard_asks import clipboard_answer
@@ -63,6 +65,7 @@ from .files import Relays
 from .plugin_messages import PluginAsks, plugin_answer
 from .program import HOLD_FOR_FRESH, RemoteProgram
 from .rows import server_label
+from .source import PANE_LABEL
 from .traffic import Side, Traffic
 from .tree import MirrorTree
 from .tunnel import Tunnels
@@ -428,6 +431,7 @@ class Peer:
         "address": Keep.REBUILT,
         "connect_with": Keep.REBUILT,
         "sinks": Keep.DROPPED,
+        "_panes": Keep.DROPPED,
         "told": Keep.DROPPED,
         "copies": Keep.DROPPED,
         "connected": Keep.DROPPED,
@@ -462,6 +466,8 @@ class Peer:
         self.address = address
         self.connect_with = connect_with
         self.sinks: dict[int, MirrorSink | RemoteWindow] = {}
+        #: The connection that carries each mirror's frames now (`_read_pane`).
+        self._panes: dict[int, ChannelConnection] = {}
         #: What this side told the owner and still holds, which every
         #: new link hears again (`_hello`).
         self.told = Told(self.send)
@@ -866,6 +872,7 @@ class Peer:
             async with anyio.create_task_group() as tasks:
                 self._tasks = tasks
                 tasks.start_soon(self._write, stream)
+                tasks.start_soon(self._accept_panes, stream, tasks)
                 # The carrier of an owner that said it restarts going ends the
                 # reading, as the connection's end does: the next server ends
                 # it only once it serves.
@@ -940,6 +947,43 @@ class Peer:
         with suppress(SessionLost):
             await stream.stream.session.wait_for_carrier_end(self._carriers_at_restart)
         reading.cancel()
+
+    async def _accept_panes(self, stream: PeerStream, tasks: anyio.abc.TaskGroup) -> None:
+        "Read each mirror's connection, which the owner opens beside the link (`MirrorSource.run`)."
+        with suppress(SessionLost, anyio.EndOfStream):
+            while True:
+                channel = await stream.stream.session.accept()
+                if channel.label != PANE_LABEL or type(channel) is not Channel:
+                    channel.close()
+                    continue
+                tasks.start_soon(self._read_pane, ChannelConnection(channel))
+
+    async def _read_pane(self, pipe: ChannelConnection) -> None:
+        """
+        Take one mirror's frames until its connection ends. Its first frame
+        names the pane, and a newer connection of that pane wins: the
+        mirror stopped and started again, and the newer one sends the
+        whole page.
+        """
+        pane_id: int | None = None
+        try:
+            while True:
+                before = pipe.bytes_in
+                packet = await pipe.read()
+                self.tree.pymux.peers.bytes_down += pipe.bytes_in - before
+                self.traffic.received(packet.get(Field.CMD))
+                named = packet.get(Field.PANE_ID)
+                if pane_id is None and isinstance(named, int):
+                    pane_id = named
+                    self._panes[pane_id] = pipe
+                if pane_id is not None and self._panes.get(pane_id) is pipe:
+                    self._take(packet)
+        except BrokenPipeError:
+            pass
+        finally:
+            pipe.close()
+            if pane_id is not None and self._panes.get(pane_id) is pipe:
+                del self._panes[pane_id]
 
     async def _write(self, stream: anyio.abc.ByteStream) -> None:
         # A send that fails ends the link the read loop is holding.
