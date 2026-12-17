@@ -57,7 +57,7 @@ from ..wayland.browsers import BrowserRefused
 from ..wayland.window_pane import WindowWidget
 from .clipboard_asks import clipboard_answer
 from .copying import place_of
-from .dial import abort, dial, dial_beside, ssh_connection_of
+from .dial import PeerStream, abort, dial, dial_beside, ssh_connection_of
 from .files import Relays
 from .plugin_messages import PluginAsks, plugin_answer
 from .program import HOLD_FOR_FRESH, RemoteProgram
@@ -443,6 +443,8 @@ class Peer:
         "plugin_asks": Keep.DROPPED,
         "relays": Keep.DROPPED,
         "_tasks": Keep.DROPPED,
+        "_sessions": Keep.DROPPED,
+        "_last_session": Keep.DROPPED,
         # The listeners end with this process; `browser.open` asks again.
         "forwards": Keep.REBUILT,
         "browsers": Keep.DROPPED,
@@ -468,7 +470,7 @@ class Peer:
         #: What the link carried, by kind (`link_traffic`).
         self.traffic = Traffic(address, Side.DIALLED)
         #: The link's stream while it is up, which a stream beside it starts from.
-        self.stream: anyio.abc.ByteStream | None = None
+        self.stream: PeerStream | None = None
         #: The owner said which versions of the link it speaks, and they meet ours.
         self.accepted = False
         #: The version of the link both sides speak, once accepted.
@@ -502,11 +504,15 @@ class Peer:
         self.browsers: dict[str, str] = {}
         #: The scope of the link while it is up.
         self._tasks: anyio.abc.TaskGroup | None = None
+        #: Where the session of each link runs, while `run` holds them.
+        self._sessions: anyio.abc.TaskGroup | None = None
+        #: The session of the last link: the next one replaces it.
+        self._last_session: str | None = None
         #: The link while it is gone, as an SSH client's (`relink`). A
         #: sleep here breaks only a link that crosses the network.
-        self.relink: Relink[anyio.abc.ByteStream] = Relink(
+        self.relink: Relink[PeerStream] = Relink(
             self._waiting,
-            dial=lambda timeout: dial(self.address, timeout, **self.connect_with),
+            dial=lambda timeout: dial(self.address, timeout, self._hosting(), self._last_session, **self.connect_with),
             abort=abort,
             watch_sleep=is_ssh_url(address),
             may_come_back=peer_link_may_come_back,
@@ -751,7 +757,7 @@ class Peer:
         if self.stream is None:
             raise CommandException("the link to %s is down" % (self.address,))
         reply = Reply()
-        async with await dial_beside(self.address, self.stream) as stream:
+        async with await dial_beside(self.stream) as stream:
             await stream.send(
                 command_packet(text, None if pane_id is None else str(pane_id), None, targets, forwarded=for_a_person)
             )
@@ -774,24 +780,38 @@ class Peer:
         """
         self.running = True
         try:
-            try:
-                stream = await dial(self.address, None, **self.connect_with)
-            except Exception as error:
-                self.error = why(error)
-                logger.warning("Could not reach the server at %s: %s", self.address, self.error)
-                self.tree.pymux.show_message("Could not reach %s: %s" % (self.address, self.error))
-                return
-            try:
-                await self.relink.hold(stream, self._hold)
-            except Exception as error:
-                # Lillecarl/pyterm#881: a refused key is asked again only
-                # when a person asks.
-                self.error = why(error)
-                logger.warning("The link to %s stops trying: %s", self.address, self.error)
-                self.tree.pymux.show_message("%s: %s" % (self.address, self.error))
-                self.say(tuple(link_ended_notice(self.server or self.address, self.error, self.address)))
+            async with anyio.create_task_group() as sessions:
+                self._sessions = sessions
+                try:
+                    await self._dial_and_hold()
+                finally:
+                    self._sessions = None
+                    sessions.cancel_scope.cancel()
         finally:
             self.running = False
+
+    def _hosting(self) -> anyio.abc.TaskGroup:
+        if self._sessions is None:
+            raise RuntimeError("A link is dialed inside `run`.")
+        return self._sessions
+
+    async def _dial_and_hold(self) -> None:
+        try:
+            stream = await dial(self.address, None, self._hosting(), **self.connect_with)
+        except Exception as error:
+            self.error = why(error)
+            logger.warning("Could not reach the server at %s: %s", self.address, self.error)
+            self.tree.pymux.show_message("Could not reach %s: %s" % (self.address, self.error))
+            return
+        try:
+            await self.relink.hold(stream, self._hold)
+        except Exception as error:
+            # Lillecarl/pyterm#881: a refused key is asked again only
+            # when a person asks.
+            self.error = why(error)
+            logger.warning("The link to %s stops trying: %s", self.address, self.error)
+            self.tree.pymux.show_message("%s: %s" % (self.address, self.error))
+            self.say(tuple(link_ended_notice(self.server or self.address, self.error, self.address)))
 
     def say(self, lines: tuple[str, ...] | None) -> None:
         "Put a notice over each pane of this link, or take it away."
@@ -799,7 +819,7 @@ class Peer:
             pane.notice = lines
         self.tree.pymux.invalidate(Woke.TREE_MIRRORED)
 
-    async def _hold(self, stream: anyio.abc.ByteStream) -> Exception | None:
+    async def _hold(self, stream: PeerStream) -> Exception | None:
         "Hold one link until it goes: why it went, or None when the owner refused it, so dialling again is no use."
         self._send, self._receive = anyio.create_memory_object_stream[_Outgoing](math.inf)
         self.accepted = False
@@ -807,6 +827,7 @@ class Peer:
         self.restart = None
         self.connected = True
         self.stream = stream
+        self._last_session = stream.stream.session.ident
         self._hello()
         refused: str | None = None
         lost: Exception = ConnectionResetError("the server closed the link")
@@ -1108,7 +1129,7 @@ class Peer:
             raise CommandException("The link to %s is no SSH connection, so it forwards nothing." % (self.address,))
         return connection
 
-    async def _forwards_back(self, stream: anyio.abc.ByteStream) -> None:
+    async def _forwards_back(self, stream: PeerStream) -> None:
         "Open what was forwarded on the link's new connection, and tell the owner, which keeps no copy across a link."
         connection = ssh_connection_of(stream)
         if connection is None:

@@ -17,10 +17,10 @@ with nothing to argue about. Lillecarl/pyterm#161.
 from __future__ import annotations
 
 import json
-import socket
 
 import anyio
 from fairclock import anyio as fair_anyio
+from libpymux.dialing import dialing_unix
 from libpymux.wire import encode_json
 
 from pymux.connection.attach import CANNOT_ATTACH
@@ -187,22 +187,17 @@ async def test_the_socket_of_an_integrated_server_refuses_an_attach(tmp_path):
     pymux._serves_one_terminal = True
     pymux.serving.listen_on_socket(str(tmp_path / "pymux.sock"))
 
-    async with pymux.running():
-        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        client.connect(pymux.socket_name)
-        client.setblocking(False)
+    async with pymux.running(), dialing_unix(pymux.socket_name) as client:
         # The packets of this transport are \0 separated.
-        client.send(json.dumps(START_GUI).encode("utf-8") + b"\0")
+        await client.send(json.dumps(START_GUI).encode("utf-8") + b"\0")
 
         got = b""
         with fair_anyio.fail_after(5.0):
             while b"\0" not in got:
-                await anyio.wait_readable(client)
-                got += client.recv(1024)
+                got += await client.receive()
 
         packet = json.loads(got.split(b"\0")[0])
         assert packet["cmd"] == "out"
         assert packet["data"] == CANNOT_ATTACH
 
-        client.close()
         pymux.stop()

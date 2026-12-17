@@ -1448,25 +1448,26 @@ async def test_connecting_again_brings_the_forwards_back():
                 username="anybody",
             )
 
-            connection, _reader = await client.connect()
-            was = await client.forwards.add(
-                connection,
-                Forward(Direction.LOCAL, "127.0.0.1", ANY_PORT, "127.0.0.1", echo_port),
-            )
-            assert was.error == ""
+            async with client.hosting():
+                connection, _reader = await client.connect()
+                was = await client.forwards.add(
+                    connection,
+                    Forward(Direction.LOCAL, "127.0.0.1", ANY_PORT, "127.0.0.1", echo_port),
+                )
+                assert was.error == ""
 
-            connection.close()
-            with pytest.raises(_NOTHING_CAME_BACK):
-                await _spoken_through(was.port)
+                connection.close()
+                with pytest.raises(_NOTHING_CAME_BACK):
+                    await _spoken_through(was.port)
 
-            # What `Relink.again` does, and the only line under test.
-            again, _reader = await client.connect()
-            try:
-                back = client.forwards.opened()[0]
-                assert back.error == "", back.error
-                assert await _spoken_through(back.port) == b"HELLO"
-            finally:
-                again.close()
+                # What `Relink.again` does, and the only line under test.
+                again, _reader = await client.connect()
+                try:
+                    back = client.forwards.opened()[0]
+                    assert back.error == "", back.error
+                    assert await _spoken_through(back.port) == b"HELLO"
+                finally:
+                    again.close()
 
 
 def _socks_or(direction: Direction, echo_port: int) -> Forward:
@@ -1501,20 +1502,21 @@ async def test_a_forward_on_any_port_keeps_its_number_across_a_reconnect(make):
                 client_keys=[client_key],
                 username="anybody",
             )
-            connection, _reader = await client.connect()
-            was = await client.forwards.add(connection, make(echo_port))
-            assert was.error == "" and was.port != ANY_PORT, was
-            connection.close()
-            await connection.wait_closed()
+            async with client.hosting():
+                connection, _reader = await client.connect()
+                was = await client.forwards.add(connection, make(echo_port))
+                assert was.error == "" and was.port != ANY_PORT, was
+                connection.close()
+                await connection.wait_closed()
 
-            again, _reader = await client.connect()
-            try:
-                back = client.forwards.opened()[0]
-                assert back.error == "", back.error
-                assert back.port == was.port
-                assert client._forwards_moved == ""
-            finally:
-                again.close()
+                again, _reader = await client.connect()
+                try:
+                    back = client.forwards.opened()[0]
+                    assert back.error == "", back.error
+                    assert back.port == was.port
+                    assert client._forwards_moved == ""
+                finally:
+                    again.close()
 
 
 async def test_a_forward_whose_number_was_taken_meanwhile_takes_another():
@@ -1532,22 +1534,23 @@ async def test_a_forward_whose_number_was_taken_meanwhile_takes_another():
                 client_keys=[client_key],
                 username="anybody",
             )
-            connection, _reader = await client.connect()
-            was = await client.forwards.add(connection, _socks_or(Direction.LOCAL, echo_port))
-            connection.close()
-            await connection.wait_closed()
-            client.forwards.close()
+            async with client.hosting():
+                connection, _reader = await client.connect()
+                was = await client.forwards.add(connection, _socks_or(Direction.LOCAL, echo_port))
+                connection.close()
+                await connection.wait_closed()
+                client.forwards.close()
 
-            async with await anyio.create_tcp_listener(local_host="127.0.0.1", local_port=was.port):
-                again, _reader = await client.connect()
-                try:
-                    back = client.forwards.opened()[0]
-                    assert back.error == "", back.error
-                    assert back.port not in (ANY_PORT, was.port)
-                    assert "is now on %d" % (back.port,) in client._forwards_moved
-                    assert await _spoken_through(back.port) == b"HELLO"
-                finally:
-                    again.close()
+                async with await anyio.create_tcp_listener(local_host="127.0.0.1", local_port=was.port):
+                    again, _reader = await client.connect()
+                    try:
+                        back = client.forwards.opened()[0]
+                        assert back.error == "", back.error
+                        assert back.port not in (ANY_PORT, was.port)
+                        assert "is now on %d" % (back.port,) in client._forwards_moved
+                        assert await _spoken_through(back.port) == b"HELLO"
+                    finally:
+                        again.close()
 
 
 # ----------------------------------------------------------------------

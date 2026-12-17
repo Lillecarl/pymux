@@ -6,15 +6,15 @@ The client sends its whole environment -- resolved to one id under
 every `run-command` packet (`libpymux/agentic.py`). The server end
 reads the caller out of that, because its own environment names
 nothing about who called. These tests read what such a packet
-carries, without a server: a stub socket replays the answer, and the
-captured send is what the wire would have held.
+carries, without a server: a fake one answers, and keeps what it was
+sent.
 """
 
 from __future__ import annotations
 
-import json
 import os
 
+from fake_server import FakeServer
 from libpymux.agentic import AGENT_SESSION_VARS, PYMUX_AGENTIC_ID, caller_cwd, caller_environment
 from libpymux.protocol import Field, Packet
 
@@ -57,26 +57,7 @@ def test_every_known_variable_resolves():
 # What crosses the wire.
 
 
-class StubSocket:
-    """A socket that replays one answer and keeps what was sent."""
-
-    def __init__(self, *answers):
-        self.answers = list(answers)
-        self.sent = b""
-
-    def setblocking(self, _flag):
-        pass
-
-    def sendall(self, data):
-        self.sent += data
-
-    def recv(self, _size):
-        if self.answers:
-            return self.answers.pop(0)
-        return b""
-
-
-def run_command_packet(monkeypatch, command="show-job", **env):
+def run_command_packet(monkeypatch, tmp_path, command="show-job", **env):
     """
     The `run-command` packet a detached command sends, with `env` as
     the whole client environment.
@@ -86,17 +67,16 @@ def run_command_packet(monkeypatch, command="show-job", **env):
     for var, value in env.items():
         monkeypatch.setenv(var, value)
 
-    exit_packet = json.dumps({Field.CMD: Packet.EXIT, Field.CODE: 0}).encode() + b"\0"
-    client = CommandClient.__new__(CommandClient)
-    client.socket = StubSocket(exit_packet)
-    assert client.run_command(command) == 0
-    # Packets are `\0`-terminated on the wire; the first one is the command.
-    sent, _terminator, _rest = client.socket.sent.partition(b"\0")
-    return json.loads(sent.decode())
+    server = FakeServer(tmp_path / "fake.sock", [])
+    try:
+        assert CommandClient(server.path).run_command(command) == 0
+    finally:
+        server.close()
+    return server.packets[0]
 
 
-def test_packet_carries_the_resolved_id(monkeypatch):
-    packet = run_command_packet(monkeypatch, OPENCODE_SESSION_ID="opencode-1")
+def test_packet_carries_the_resolved_id(monkeypatch, tmp_path):
+    packet = run_command_packet(monkeypatch, tmp_path, OPENCODE_SESSION_ID="opencode-1")
     assert packet[Field.CMD] == Packet.RUN_COMMAND
     assert packet[Field.DATA] == "show-job"
     # The whole environment, with the resolution asserted under its
@@ -106,8 +86,8 @@ def test_packet_carries_the_resolved_id(monkeypatch):
     assert packet[Field.CWD] == os.getcwd()
 
 
-def test_packet_carries_nothing_resolved_when_anonymous(monkeypatch):
-    packet = run_command_packet(monkeypatch)
+def test_packet_carries_nothing_resolved_when_anonymous(monkeypatch, tmp_path):
+    packet = run_command_packet(monkeypatch, tmp_path)
     assert PYMUX_AGENTIC_ID not in packet[Field.ENVIRONMENT]
     assert packet[Field.CWD] == os.getcwd()
 

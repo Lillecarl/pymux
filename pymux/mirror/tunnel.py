@@ -59,7 +59,7 @@ class _LinkStream(anyio.abc.ByteStream):
     async def open(cls, peer: Peer, pane_id: int, host: str, port: int) -> _LinkStream:
         if peer.stream is None:
             raise CommandException("the link to %s is down" % (peer.address,))
-        stream = await dial_beside(peer.address, peer.stream)
+        stream = await dial_beside(peer.stream)
         # JSON cannot carry bytes, so the stream turns at once.
         await stream.send(encode_json({Field.CMD: Packet.WIRE, Field.WIRE: MSGPACK}))
         await stream.send(

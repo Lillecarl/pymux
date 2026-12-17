@@ -27,6 +27,7 @@ import anyio
 import pytest
 from fairclock import Deadline
 from libpymux.protocol import Field, Packet
+from pywire.session import Settings
 from test_ssh_client import create_key
 
 from pymux.client import reconnect as reconnect_module
@@ -654,9 +655,9 @@ async def test_a_dropped_link_shows_a_notice_and_comes_back(monkeypatch):
         # "anything at all" would not say a frame arrived.
         await it.until(lambda: ALTERNATE_SCREEN in it.terminal.said, "the first frame")
 
+        (old,) = it.pymux.connections
         it.drop_the_link()
 
-        await it.until(lambda: not it.pymux.connections, "the server to let the old client go")
         await it.until(lambda: "lost the server" in it.terminal.said, "the disconnected screen")
         assert "any key to try now" in it.terminal.said
 
@@ -664,7 +665,9 @@ async def test_a_dropped_link_shows_a_notice_and_comes_back(monkeypatch):
         # countdown.
         it.terminal.type("\r")
 
-        await it.until(lambda: len(it.pymux.connections) == 1, "the second attach")
+        # The new link replaces the old session, so the server lets the
+        # old client go then, not after its linger. Lillecarl/pyterm#1135.
+        await it.until(lambda: len(it.pymux.connections) == 1 and old not in it.pymux.connections, "the second attach")
 
         # And the server lets it go, the way a detach does.
         for connection in list(it.pymux.connections):
@@ -693,14 +696,15 @@ async def test_a_machine_that_slept_comes_back_without_waiting(monkeypatch):
         # An hour of sleep, from inside the process. Every later read
         # keeps the same offset, which is a machine that woke up and
         # whose clocks agree again.
+        (old,) = it.pymux.connections
         real = it.client.relink.clocks
         it.client.relink.clocks = lambda: (real()[0] + 3600.0, real()[1])
 
-        await it.until(lambda: not it.pymux.connections, "the server to let the old client go")
         await it.until(lambda: "lost the server" in it.terminal.said, "the disconnected screen")
 
         it.terminal.type("\r")
-        await it.until(lambda: len(it.pymux.connections) == 1, "the second attach")
+        # The new link replaces the old session. Lillecarl/pyterm#1135.
+        await it.until(lambda: len(it.pymux.connections) == 1 and old not in it.pymux.connections, "the second attach")
 
         for connection in list(it.pymux.connections):
             connection.detach_and_close()
@@ -708,8 +712,16 @@ async def test_a_machine_that_slept_comes_back_without_waiting(monkeypatch):
 
 
 async def test_q_leaves_the_disconnected_screen(monkeypatch):
-    "A person who is done with it does not wait for the countdown either."
-    async with attached(monkeypatch) as it:
+    """
+    A person who is done with it does not wait for the countdown either.
+    The server keeps the seat for the session's linger, which a client
+    names, in case the link comes back. Lillecarl/pyterm#1135.
+    """
+
+    def linger_briefly(client: SshClient) -> None:
+        client.settings = Settings(linger=0.5)
+
+    async with attached(monkeypatch, client_setup=linger_briefly) as it:
         await it.until(lambda: len(it.pymux.connections) == 1, "the attach")
         it.drop_the_link()
         await it.until(lambda: "lost the server" in it.terminal.said, "the disconnected screen")
@@ -717,7 +729,10 @@ async def test_q_leaves_the_disconnected_screen(monkeypatch):
         it.terminal.type("q")
         await it.wait_for_attach(10)
 
-        assert not it.pymux.connections
+        deadline = Deadline(10.0)
+        while it.pymux.connections and not deadline.passed():
+            await anyio.sleep(0.05)
+        assert not it.pymux.connections, "the server kept the client past its linger"
 
 
 async def test_the_screen_says_it_is_trying_while_the_attempt_runs(monkeypatch):

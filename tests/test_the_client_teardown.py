@@ -26,7 +26,6 @@ import pytest
 
 from pymux.client.memory import MemoryClient
 from pymux.client.posix import PosixClient
-from pymux.client.terminal import TerminalClient
 from pymux.pipes.base import BrokenPipeError as ServerHungUp
 
 
@@ -37,31 +36,16 @@ def ended_socket() -> socket.socket:
     return here
 
 
-class CrashingSocket:
-    "A socket whose read raises what no connection raises."
-
-    def __init__(self) -> None:
-        self._socket = ended_socket()
-
-    def fileno(self) -> int:
-        return self._socket.fileno()
-
-    def recv(self, amount: int) -> bytes:
-        raise RuntimeError("the loop's own way out")
-
-    def setblocking(self, on: bool) -> None:
-        pass
-
-    def sendall(self, data: bytes) -> None:
-        pass
+def crash(*_arguments: object) -> None:
+    "What no connection raises, from inside the loop."
+    raise RuntimeError("the loop's own way out")
 
 
 class Recording(PosixClient):
     "The client, with the terminal reset made countable."
 
     def __init__(self):
-        TerminalClient.__init__(self)
-        self.socket = ended_socket()
+        PosixClient.__init__(self, "nowhere", ended_socket())
         self.resets = 0
         self.broken_reset = False
 
@@ -78,8 +62,7 @@ class RecordingModes(PosixClient):
     "The client, with a server-pushed mode parked on the stack."
 
     def __init__(self):
-        TerminalClient.__init__(self)
-        self.socket = ended_socket()
+        PosixClient.__init__(self, "nowhere", ended_socket())
         self.exited = []
 
     def _send_size(self):
@@ -127,7 +110,7 @@ def test_eof_resets_once(client):
 
 
 def test_a_crash_resets_too(client):
-    client.socket = CrashingSocket()
+    client._start_gui = crash
 
     with pytest.raises(ExceptionGroup) as raised:
         client.attach()
@@ -138,7 +121,7 @@ def test_a_crash_resets_too(client):
 
 def test_a_reset_that_cannot_write_loses_to_the_real_error(client):
     client.broken_reset = True
-    client.socket = CrashingSocket()
+    client._start_gui = crash
 
     with pytest.raises(ExceptionGroup) as raised:
         client.attach()
@@ -254,8 +237,7 @@ def test_a_resize_is_heard_from_before_start_gui_reports_the_size():
 
     class Starting(PosixClient):
         def __init__(self):
-            TerminalClient.__init__(self)
-            self.socket = ended_socket()
+            PosixClient.__init__(self, "nowhere", ended_socket())
 
         def _start_gui(self, *_arguments):
             held.append(signal.getsignal(signal.SIGWINCH))
@@ -291,8 +273,7 @@ def test_the_terminal_is_asked_in_raw_mode(monkeypatch):
 
     class Starting(PosixClient):
         def __init__(self):
-            TerminalClient.__init__(self)
-            self.socket = ended_socket()
+            PosixClient.__init__(self, "nowhere", ended_socket())
 
         def _start_gui(self, *_arguments):
             asked_in_raw.append(bool(raw))

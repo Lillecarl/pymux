@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import os
 import signal
@@ -10,7 +11,8 @@ from typing import TYPE_CHECKING, override
 
 import anyio
 import anyio.abc
-from libpymux.protocol import READ_SIZE, Field, Message, Packet
+from libpymux.dialing import dialing_unix
+from libpymux.protocol import Field, Message, Packet
 from libpymux.sockets import servers_newest_first
 from libpymux.wire import PacketReader
 from prompt_toolkit.input.vt100 import raw_mode
@@ -18,10 +20,11 @@ from prompt_toolkit.output.vt100 import Vt100_Output
 
 from .audio import AudioClient, sound_devices
 from .reconnect import draw
-from .terminal import DELETE_EVERY_IMAGE, TerminalClient
+from .sender import Sender
+from .terminal import DELETE_EVERY_IMAGE, TerminalClient, keyboard_readable
 
 if TYPE_CHECKING:
-    from types import FrameType
+    from collections.abc import AsyncIterator
 
     from prompt_toolkit.output import ColorDepth
 
@@ -37,23 +40,30 @@ __all__ = [
 
 class PosixClient(TerminalClient):
     """
-    A client that reaches the server over a unix socket.
+    A client that reaches the server over a unix socket, on a pywire
+    session (`libpymux.dialing`). Lillecarl/pyterm#1135.
 
     The socket is what makes a client and a server two processes. See
     `pymux.client.memory` for the other route, where they are one.
     """
 
-    #: One send at a time: the microphone sends from a thread of its own.
-    _sending = threading.Lock()
-
-    def __init__(self, socket_name: str) -> None:
+    def __init__(self, socket_name: str, connected: socket.socket | None = None) -> None:
         super().__init__()
         self.socket_name = socket_name
 
-        # Connect to socket.
-        self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.socket.connect(socket_name)
-        self.socket.setblocking(True)
+        # Connected here, before any loop: `list_clients` reads the
+        # `OSError` of a socket nobody listens on as "no server". The
+        # session takes it as its first carrier. `connected` is one a
+        # caller connected already.
+        if connected is None:
+            connected = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            connected.connect(socket_name)
+        self.socket: socket.socket | None = connected
+
+        self._sender = Sender()
+        #: The loop's thread and token, for a send from another thread.
+        self._loop_thread: int | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
 
         #: Sound, where this machine can play it. Lillecarl/pyterm#659.
         devices = sound_devices()
@@ -72,27 +82,18 @@ class PosixClient(TerminalClient):
         socket and the keyboard are read through the loop.
         """
 
-        def winch_handler(signum: int, frame: FrameType | None) -> None:
-            self._send_size()
-
-        # Before `start-gui`, which carries the size: SIGWINCH is ignored
-        # until a handler takes it, so a resize between the two was lost
-        # for good, and the pane kept the old size. A task that opened a
-        # signal receiver would take it only once the loop first turned.
-        # Lillecarl/pyterm#613.
-        signal.signal(signal.SIGWINCH, winch_handler)
-
+        self._loop_thread = threading.get_ident()
+        self._loop = asyncio.get_running_loop()
         stdin_fd = sys.stdin.fileno()
-        with raw_mode(stdin_fd):
+        # Before `start-gui`, which carries the size: a resize between the
+        # two was lost for good, and the pane kept the old size. The
+        # receiver takes SIGWINCH from here on. Lillecarl/pyterm#613.
+        with anyio.open_signal_receiver(signal.SIGWINCH) as resizes, raw_mode(stdin_fd):
             try:
                 async with anyio.create_task_group() as tasks:
                     self.tasks = tasks
-                    # Inside raw mode: `start-gui` asks the terminal what it
-                    # does, and in cooked mode the driver echoes the answers
-                    # onto the screen the person goes back to.
-                    # Lillecarl/pyterm#1098.
-                    self._start_gui(detach_other_clients, color_depth)
-                    while await self._attachment(tasks, stdin_fd):
+                    tasks.start_soon(self._follow_the_size, resizes)
+                    while await self._attachment(tasks, stdin_fd, detach_other_clients, color_depth):
                         # A server that said it is restarting is waited
                         # for; any other is gone, and the way out through
                         # the `finally` puts the terminal back -- once,
@@ -101,42 +102,55 @@ class PosixClient(TerminalClient):
                             break
                         if self.audio is not None:
                             self.audio.close()
-                        self._start_gui(detach_other_clients, color_depth)
                     tasks.cancel_scope.cancel()
             finally:
                 self.tasks = None
-                signal.signal(signal.SIGWINCH, signal.SIG_IGN)
+                self._loop = None
                 if self.audio is not None:
                     self.audio.close()
                 self.browsers.stop_all()
                 self._leave_the_terminal()
 
-    async def _attachment(self, tasks: anyio.abc.TaskGroup, stdin_fd: int) -> bool:
+    async def _follow_the_size(self, resizes: AsyncIterator[int]) -> None:
+        async for _signal in resizes:
+            self._send_size()
+
+    async def _attachment(
+        self,
+        tasks: anyio.abc.TaskGroup,
+        stdin_fd: int,
+        detach_other_clients: bool,
+        color_depth: ColorDepth | None,
+    ) -> bool:
         """
-        Serve one socket until it ends, and say whether it did: False is
-        the person's input side ending. The keyboard is read only here,
-        so a person waiting for a restarted server types to nothing.
+        Serve one session until its connection ends, and say whether it
+        did: False is the person's input side ending. The keyboard is
+        read only here, so a person waiting for a restarted server types
+        to nothing.
         """
+        connected, self.socket = self.socket, None
         ended = False
-        async with anyio.create_task_group() as attachment:
+        async with dialing_unix(self.socket_name, connected) as stream, anyio.create_task_group() as attachment:
+            self._sender.open(stream)
+            attachment.start_soon(self._sender.run)
             attachment.start_soon(self._read_keyboard, stdin_fd, attachment.cancel_scope)
-            await self._read_server(tasks)
+            # Inside raw mode: `start-gui` asks the terminal what it does,
+            # and in cooked mode the driver echoes the answers onto the
+            # screen the person goes back to. Lillecarl/pyterm#1098.
+            self._start_gui(detach_other_clients, color_depth)
+            await self._read_server(stream, tasks)
             ended = True
             attachment.cancel_scope.cancel()
         return ended
 
-    async def _read_server(self, tasks: anyio.abc.TaskGroup) -> None:
-        "Handle the server's packets until the socket ends."
+    async def _read_server(self, stream: anyio.abc.ByteStream, tasks: anyio.abc.TaskGroup) -> None:
+        "Handle the server's packets until the connection ends."
         reader = PacketReader()
         while True:
             try:
-                await anyio.wait_readable(self.socket)
-                data = self.socket.recv(READ_SIZE)
-            except OSError:
-                # Connection lost. (E.g. the server process died.) Same
-                # as end of file.
-                data = b""
-            if not data:
+                data = await stream.receive()
+            except anyio.EndOfStream, anyio.ClosedResourceError, anyio.BrokenResourceError:
+                # The server closed, or went. (E.g. the server process died.)
                 return
             for packet in reader.feed(data):
                 if packet[Field.CMD] == Packet.BROWSER:
@@ -153,7 +167,7 @@ class PosixClient(TerminalClient):
         """
         while True:
             await self.input_released()
-            await anyio.wait_readable(stdin_fd)
+            await keyboard_readable(stdin_fd)
             if not self._process_stdin():
                 attachment.cancel()
                 return
@@ -171,10 +185,6 @@ class PosixClient(TerminalClient):
         if wait is None:
             return False
         self.restart_wait = None
-        # The old socket stays open until a new one replaces it: a
-        # resize sends on it meanwhile, and a send to a closed peer is
-        # a broken pipe `send_packet` ignores, where a closed socket
-        # raises.
         self._restore_modes()
         self._pop_kitty_flags()
         # The old server's images, which the next server knows nothing
@@ -207,13 +217,11 @@ class PosixClient(TerminalClient):
                 except OSError:
                     attempt.close()
                 else:
-                    attempt.setblocking(True)
-                    self.socket.close()
                     self.socket = attempt
                     return True
 
                 with anyio.move_on_after(RETRY_EVERY):
-                    await anyio.wait_readable(stdin_fd)
+                    await keyboard_readable(stdin_fd)
                     pressed = os.read(stdin_fd, 1024)
                     if not pressed or b"q" in pressed:
                         break
@@ -239,18 +247,23 @@ class PosixClient(TerminalClient):
         learns that a connection ended, and it already treats an ended
         socket as the end of the attachment; what the server sent before
         it closed is in the buffer on this side, waiting to be read.
+
+        **A send from another thread goes through the loop**: the
+        microphone sends from a thread of its own, and the session is the
+        loop's.
         """
-        with self._sending:
-            frame = self._encode(data)
-
-            # Be sure that our socket is blocking, otherwise, the send() call could
-            # raise `BlockingIOError` if the buffer is full.
-            self.socket.setblocking(True)
-
-            # All of it: half a msgpack frame is not a packet the server can
-            # skip, the way a cut JSON one was.
-            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
-                self.socket.sendall(frame)
+        if threading.get_ident() != self._loop_thread:
+            # Not `anyio.from_thread`, which waits for the loop: closing
+            # the sound joins this thread from the loop, and the two would
+            # wait on each other. A send the closing loop never runs is
+            # dropped, as one to a server that went.
+            loop = self._loop
+            if loop is not None:
+                with contextlib.suppress(RuntimeError):
+                    loop.call_soon_threadsafe(self.send_packet, data)
+            return
+        if self._sender.stream is not None:
+            self._sender.send(self._encode(data))
 
 
 def list_clients():

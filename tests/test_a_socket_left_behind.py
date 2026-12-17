@@ -43,7 +43,7 @@ def test_the_name_is_taken_from_a_server_that_has_gone(tmp_path):
     path = tmp_path / "pymux.sock"
     _killed_server(path)
 
-    listener = bind_and_listen_on_posix_socket(str(path), lambda _connection: None)
+    listener = bind_and_listen_on_posix_socket(str(path))
     try:
         assert listener.socket_name == str(path)
         assert stat.S_ISSOCK(os.lstat(path).st_mode)
@@ -65,12 +65,12 @@ def test_a_server_that_answers_keeps_its_name(tmp_path):
     can reach, and give the name to somebody else.
     """
     path = tmp_path / "pymux.sock"
-    alive = bind_and_listen_on_posix_socket(str(path), lambda _connection: None)
+    alive = bind_and_listen_on_posix_socket(str(path))
     held = os.lstat(path).st_ino
 
     try:
         with pytest.raises(OSError) as refused:
-            bind_and_listen_on_posix_socket(str(path), lambda _connection: None)
+            bind_and_listen_on_posix_socket(str(path))
 
         assert refused.value.errno == errno.EADDRINUSE
 
@@ -91,7 +91,7 @@ def test_a_file_that_is_not_a_socket_is_left_alone(tmp_path):
     path.write_text("not a socket")
 
     with pytest.raises(OSError):
-        bind_and_listen_on_posix_socket(str(path), lambda _connection: None)
+        bind_and_listen_on_posix_socket(str(path))
 
     assert path.read_text() == "not a socket"
 
@@ -121,7 +121,7 @@ def test_a_lock_somebody_pointed_elsewhere_is_not_opened(tmp_path):
     os.symlink(theirs, str(path) + ".lock")
 
     with pytest.raises(OSError) as refused:
-        bind_and_listen_on_posix_socket(str(path), lambda _connection: None)
+        bind_and_listen_on_posix_socket(str(path))
 
     assert refused.value.errno == errno.ELOOP
     assert theirs.read_text() == "not pymux's"
@@ -133,7 +133,7 @@ def test_a_lock_file_of_its_own_still_opens(tmp_path):
     _killed_server(path)
     (tmp_path / "pymux.sock.lock").write_text("")
 
-    listener = bind_and_listen_on_posix_socket(str(path), lambda _c: None)
+    listener = bind_and_listen_on_posix_socket(str(path))
     try:
         assert stat.S_ISSOCK(os.stat(path).st_mode)
     finally:

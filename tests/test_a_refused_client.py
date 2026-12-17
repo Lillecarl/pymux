@@ -19,65 +19,79 @@ Lillecarl/pyterm#481.
 
 from __future__ import annotations
 
-import json
-import socket
+import threading
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
 
+import anyio
 import pytest
+from channel_ends import two_ends
+from libpymux.dialing import ChannelStream
 from libpymux.protocol import Packet
+from libpymux.wire import PacketReader, encode_json
 
 from pymux.client.posix import PosixClient
+from pymux.client.sender import Sender
 from pymux.connection.attach import CANNOT_ATTACH
 
 
+@dataclass
+class Refused:
+    client: PosixClient
+    stream: ChannelStream
+
+    async def said(self) -> list[dict]:
+        "Everything the server wrote before it closed, read in order."
+        reader = PacketReader()
+        packets: list[dict] = []
+        with anyio.fail_after(5):
+            while True:
+                try:
+                    packets += reader.feed(await self.stream.receive())
+                except anyio.EndOfStream:
+                    return packets
+
+
 @pytest.fixture
-def refused():
+async def refused() -> AsyncIterator[Refused]:
     """
     A client whose server wrote the refusal and closed, as the server
     really does it: the reason, the code to leave with, then the close.
     """
-    here, there = socket.socketpair()
-    client = PosixClient.__new__(PosixClient)
-    client.socket = here
-    client.exit_code = 0
+    async with two_ends() as ends:
+        for packet in (
+            {"cmd": Packet.OUT, "data": CANNOT_ATTACH},
+            {"cmd": Packet.EXIT, "code": 1},
+        ):
+            await ends.server.write(encode_json(packet))
+        ends.server.close()
 
-    for packet in (
-        {"cmd": Packet.OUT, "data": CANNOT_ATTACH},
-        {"cmd": Packet.EXIT, "code": 1},
-    ):
-        there.sendall(json.dumps(packet).encode("utf-8") + b"\0")
-    there.close()
-
-    try:
-        yield client
-    finally:
-        here.close()
+        channel = ends.client.channel
+        stream = ChannelStream(channel, channel.session, owns_session=False)
+        client = PosixClient.__new__(PosixClient)
+        client.exit_code = 0
+        client._loop_thread = threading.get_ident()
+        client._sender = Sender()
+        client._sender.open(stream)
+        yield Refused(client, stream)
 
 
-def test_the_next_packet_of_the_handshake_does_not_raise(refused):
+async def test_the_next_packet_of_the_handshake_does_not_raise(refused):
     "`_start_gui` sends one more after the server has already gone."
-    refused.send_packet({"cmd": Packet.DETECT})
+    await refused.said()
+    refused.client.send_packet({"cmd": Packet.DETECT})
 
 
-def test_the_reason_is_still_there_to_read(refused):
+async def test_the_reason_is_still_there_to_read(refused):
     """
-    The whole point. What the server wrote before it closed waits in the
-    buffer on this side, and a client that died sending never read it.
+    The whole point. What the server wrote before it closed waits on this
+    side, and a client that died sending never read it.
     """
-    refused.send_packet({"cmd": Packet.DETECT})
-
-    said = b""
-    while True:
-        piece = refused.socket.recv(4096)
-        if not piece:
-            break
-        said += piece
-
-    assert b"that terminal is taken" in said
+    refused.client.send_packet({"cmd": Packet.DETECT})
+    assert {"cmd": Packet.OUT, "data": CANNOT_ATTACH} in await refused.said()
 
 
-def test_the_code_to_leave_with_is_there_too(refused):
+async def test_the_code_to_leave_with_is_there_too(refused):
     "A script has only the code to tell a refusal from a detach. #334."
-    refused.send_packet({"cmd": Packet.DETECT})
-
-    codes = [json.loads(one.decode("utf-8")) for one in refused.socket.recv(4096).split(b"\0") if one]
-    assert [one["code"] for one in codes if one["cmd"] == Packet.EXIT] == [1]
+    refused.client.send_packet({"cmd": Packet.DETECT})
+    assert [one["code"] for one in await refused.said() if one["cmd"] == Packet.EXIT] == [1]

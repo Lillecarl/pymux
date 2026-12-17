@@ -167,6 +167,8 @@ async def upgrade(pymux: Pymux, command: list[str], close_windows: bool = False)
         # Before the exec, which closes the connection: a client that
         # reads no answer says so and fails. Lillecarl/pyterm#608.
         await _answer_the_caller(pymux)
+        # The exec drops what the sessions hold: the notices and the answer.
+        await pymux.serving.deliver()
         step("caller answered")
         _exec([*command, *log_arguments(), RESUME, str(path)], carried(pymux))
     except BaseException:

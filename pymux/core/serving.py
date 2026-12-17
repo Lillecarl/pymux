@@ -18,21 +18,29 @@ from contextlib import contextmanager, suppress
 from typing import TYPE_CHECKING
 
 import anyio
+from libpymux.dialing import LABEL
+from pywire.session import Channel, Session, SessionLost, SessionServer
 
 from .. import introspect
 from ..client.memory import MemoryClient
 from ..connection.server import ServerConnection
 from ..log import logger
 from ..pipes import bind_and_listen_on_socket
+from ..pipes.channel import ChannelConnection
 from ..pipes.memory import connect_in_memory
 
 if TYPE_CHECKING:
     from prompt_toolkit.output import ColorDepth
 
     from ..pipes.base import PipeConnection
+    from ..pipes.posix import PosixSocketListener
     from .main import Pymux
 
-__all__ = ["Serving"]
+__all__ = ["DELIVER_SECONDS", "Serving"]
+
+#: How long a server that stops, or execs, waits for its clients to read
+#: what it sent them last: the exit packet, the notice of a restart.
+DELIVER_SECONDS = 2.0
 
 
 @contextmanager
@@ -87,12 +95,50 @@ class Serving:
 
     def __init__(self, pymux: Pymux) -> None:
         self.pymux = pymux
+        #: The sessions clients dialed on the socket, while it is served.
+        self.sessions: SessionServer | None = None
 
     def serve_listener(self) -> None:
         "Take clients on `listener`, in the server's task group."
         if self.pymux.tasks is None or self.pymux.listener is None:
             raise RuntimeError("A listener is served inside `Pymux.running`, once there is one.")
-        self.pymux.tasks.start_soon(self.pymux.listener.serve)
+        self.pymux.tasks.start_soon(self._serve_sessions, self.pymux.listener)
+
+    async def _serve_sessions(self, listener: PosixSocketListener) -> None:
+        "Serve each session a client dials on `listener`. Lillecarl/pyterm#1135."
+        async with SessionServer.running() as server, anyio.create_task_group() as tasks:
+            self.sessions = server
+            try:
+                tasks.start_soon(server.serve_all, listener)
+                while True:
+                    tasks.start_soon(self._accept_channels, await server.accept())
+            finally:
+                self.sessions = None
+
+    async def _accept_channels(self, session: Session) -> None:
+        "Each channel labelled `LABEL` is one client; anything else is no client of ours."
+        with suppress(SessionLost, anyio.EndOfStream):
+            while True:
+                channel = await session.accept()
+                if channel.label != LABEL or type(channel) is not Channel:
+                    channel.close()
+                    continue
+                self.accept_connection(ChannelConnection(channel))
+
+    async def deliver(self) -> None:
+        """
+        Until each client read what it was sent, for at most
+        `DELIVER_SECONDS`. A send ends once the session holds the
+        message, and a process that exits or execs drops what it holds.
+        """
+        server = self.sessions
+        if server is None:
+            return
+        with anyio.move_on_after(DELIVER_SECONDS):
+            async with anyio.create_task_group() as tasks:
+                for session in list(server.sessions.values()):
+                    for channel in list(session.channels.values()):
+                        tasks.start_soon(_delivered, channel)
 
     def serve_connection(self, connection: ServerConnection) -> None:
         """
@@ -115,7 +161,7 @@ class Serving:
         started this server connects to, and the accepting needs the
         loop that the child starts. `running()` runs the listener.
         """
-        self.pymux.listener = bind_and_listen_on_socket(socket_name, self.accept_connection)
+        self.pymux.listener = bind_and_listen_on_socket(socket_name)
         self.pymux.socket_name = self.pymux.listener.socket_name
 
         # Set session_name according to socket name.
@@ -148,7 +194,7 @@ class Serving:
         # The backlog is the socket's, and a server bound by an older
         # build carries that build's number across every exec.
         sock.listen(BACKLOG)
-        self.pymux.listener = PosixSocketListener(socket_name, sock, self.accept_connection)
+        self.pymux.listener = PosixSocketListener(socket_name, sock)
 
     def accept_connection(self, pipe_connection: PipeConnection) -> None:
         # We have to create a new `context`, because this will be the scope for
@@ -338,3 +384,9 @@ class Serving:
             detach_other_clients=detach_other_clients,
             color_depth=color_depth,
         )
+
+
+async def _delivered(channel: object) -> None:
+    if isinstance(channel, Channel):
+        with suppress(SessionLost):
+            await channel.delivered()

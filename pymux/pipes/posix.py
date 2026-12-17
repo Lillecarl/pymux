@@ -7,19 +7,16 @@ import getpass
 import os
 import socket
 import stat
-from collections.abc import Callable
-from typing import override
+from contextlib import AbstractAsyncContextManager
 
 import anyio
-from libpymux.protocol import READ_SIZE, Message
+import anyio.abc
 from libpymux.sockets import nobody_answers, socket_directory
-from libpymux.wire import Compressor, PacketReader
+from pywire.mux import Mux, Side
 
 from ..log import logger
-from .base import BrokenPipeError, PipeConnection, Turns
 
 __all__ = [
-    "PosixSocketConnection",
     "PosixSocketListener",
     "bind_and_listen_on_posix_socket",
 ]
@@ -34,9 +31,7 @@ __all__ = [
 BACKLOG = 128
 
 
-def bind_and_listen_on_posix_socket(
-    socket_name: str | None, accept_callback: Callable[[PipeConnection], None]
-) -> PosixSocketListener:
+def bind_and_listen_on_posix_socket(socket_name: str | None) -> PosixSocketListener:
     """
     Bind a unix socket, and answer with the listener that serves it.
 
@@ -45,9 +40,6 @@ def bind_and_listen_on_posix_socket(
     is what the client that started it connects to; it accepts in the
     task group of `Pymux.running`, which exists only once the loop
     turns. Lillecarl/pyterm#89.
-
-    :param accept_callback: Called with `PosixSocketConnection` when a
-        new connection is established.
     """
     # Set umask for the socket file.
     #
@@ -64,18 +56,21 @@ def bind_and_listen_on_posix_socket(
     sock.listen(BACKLOG)
 
     logger.info("Listening on %r." % socket_name)
-    return PosixSocketListener(socket_name, sock, accept_callback)
+    return PosixSocketListener(socket_name, sock)
 
 
 class PosixSocketListener:
-    "A bound socket, and the coroutine that takes the clients of it."
+    """
+    A bound socket, as pywire `Arrivals`: each client that connects is a
+    carrier, HTTP/2 over its socket. Lillecarl/pyterm#1135.
 
-    def __init__(
-        self, socket_name: str, sock: socket.socket, accept_callback: Callable[[PipeConnection], None]
-    ) -> None:
+    The listener owns the descriptor, because an upgrade carries it across
+    `exec` (Lillecarl/pyterm#410).
+    """
+
+    def __init__(self, socket_name: str, sock: socket.socket) -> None:
         self.socket_name = socket_name
         self.socket = sock
-        self._accept_callback = accept_callback
         #: Set while clients are taken. `pause` leaves them waiting in the
         #: backlog, for whoever takes clients on this socket next.
         self._taking = anyio.Event()
@@ -88,26 +83,24 @@ class PosixSocketListener:
     def resume(self) -> None:
         self._taking.set()
 
-    async def serve(self) -> None:
-        "Take every client that connects, until this task is cancelled."
+    async def accept(self) -> AbstractAsyncContextManager[Mux]:
+        "The next client, as a carrier. `BrokenResourceError` once `close` stopped the listening."
         while True:
             await self._taking.wait()
             try:
                 await anyio.wait_readable(self.socket)
-            except anyio.ClosedResourceError:
-                return  # `close` stopped the listening.
+            except anyio.ClosedResourceError, OSError:
+                raise anyio.BrokenResourceError("the listener closed") from None
             if not self._taking.is_set():
                 continue  # paused while it waited: the client is not this server's
-
-            connection, _client_address = self.socket.accept()
-            # The socket goes to `PosixSocketConnection` non blocking,
-            # and every send waits for room before it retries. A client
-            # that stopped reading must not park the loop inside a
-            # send: the partial-send loop in `_send_all` is also what
-            # keeps a packet whole on OS X, where a non blocking send
-            # of more than the buffer holds sends part of it.
-            # Lillecarl/pyterm#420.
-            self._accept_callback(PosixSocketConnection(connection))
+            try:
+                connection, _client_address = self.socket.accept()
+            except BlockingIOError:
+                continue
+            except OSError:
+                raise anyio.BrokenResourceError("the listener closed") from None
+            stream = await anyio.abc.UNIXSocketStream.from_socket(connection)
+            return Mux.over(stream, Side.LISTENER)
 
     def close(self) -> None:
         """
@@ -117,7 +110,7 @@ class PosixSocketListener:
         Lillecarl/pyterm#411.
         """
         with contextlib.suppress(OSError, RuntimeError):
-            # Wakes `serve` with `ClosedResourceError`. Outside the loop
+            # Wakes `accept` with `ClosedResourceError`. Outside the loop
             # there is no waiter to wake.
             anyio.notify_closing(self.socket)
         with contextlib.suppress(OSError):
@@ -250,225 +243,3 @@ def _bind_posix_socket(socket_name: str | None = None):
             if i == 100:
                 logger.warning("100 times failed to listen on posix socket. Please clean up old sockets.")
                 raise
-
-
-#: What may wait to be read by one client before it is left behind.
-#:
-#: The kernel holds about 200 kB on a unix socket before a send has to
-#: wait for room. Past a megabyte the client is not reading slowly, it
-#: is not reading at all -- suspended with ctrl+z, a laptop asleep --
-#: and an animating pane would pile up one parked write after another
-#: for as long as the server runs. tmux leaves such a client behind
-#: too ("client is too slow"): the person who comes back reads an
-#: ended attachment, and the server goes on. Lillecarl/pyterm#420.
-TOO_SLOW_BYTES = 1024 * 1024
-
-#: A packet this big or bigger is compressed in a worker thread. zstd
-#: lets go of the GIL while it works, and a window pane's raw frame of
-#: 5.6 MB takes 5 to 9 ms at level 1. A smaller packet costs less on the
-#: loop than the trip to a thread. Lillecarl/pyterm#634.
-COMPRESS_IN_A_THREAD = 64 * 1024
-
-#: How long a closed connection reads on, for the far end to read what
-#: it was sent and close its side too.
-LINGER_SECONDS = 2.0
-
-
-class PosixSocketConnection(PipeConnection):
-    """
-    A single active posix pipe connection on the server side.
-    """
-
-    #: The socket can be the far end of an ssh channel.
-    can_compress = True
-
-    def __init__(self, socket: socket.socket) -> None:
-        self.socket = socket
-        # Non blocking. A send that finds no room parks this
-        # connection's write and never the loop (`write`).
-        # Lillecarl/pyterm#420.
-        self.socket.setblocking(False)
-        self._reader = PacketReader()
-        self._ready: list[Message] = []
-        self._closed = False
-
-        #: Bytes given to `write` and not yet taken by the kernel.
-        self._outstanding = 0
-        #: One write at a time, sound first. Lillecarl/pyterm#659.
-        self._turns = Turns()
-        #: Set while `_outstanding` is zero; waited on by `drained`.
-        self._empty: anyio.Event | None = None
-        #: The zstd stream every write goes into, once one turned it.
-        self._compressor: Compressor | None = None
-        self.bytes_out = 0
-        self.bytes_in = 0
-
-    @property
-    @override
-    def outstanding(self) -> int:
-        return self._outstanding
-
-    @override
-    async def drained(self) -> None:
-        while self._outstanding and not self._closed:
-            if self._empty is None or self._empty.is_set():
-                self._empty = anyio.Event()
-            await self._empty.wait()
-
-    @override
-    async def read(self) -> Message:
-        "The next packet, decoded."
-        if self._closed:
-            raise BrokenPipeError
-
-        while not self._ready:
-            self._ready.extend(self._reader.feed(await self._read_chunk()))
-        return self._ready.pop(0)
-
-    async def _read_chunk(self) -> bytes:
-        "Wait for this socket to say something, and take what it said."
-        if self.socket.fileno() == -1:  # Socket closed.
-            raise BrokenPipeError
-
-        try:
-            await anyio.wait_readable(self.socket)
-        except anyio.ClosedResourceError, OSError:
-            # `close()` says the socket is going, so that this wakes
-            # rather than waiting on a descriptor that is taken away.
-            raise BrokenPipeError
-
-        try:
-            data = self.socket.recv(READ_SIZE)
-        except OSError as e:
-            # On OSX, when we try to create a new window by typing "pymux
-            # new-window" in a centain pane, very often we get the following
-            # error: "OSError: [Errno 9] Bad file descriptor."
-            # This doesn't seem very harmful, and we can just try again.
-            logger.warning("Got OSError while reading data from client: %s. Trying again.", e)
-            return b""
-
-        if not data:
-            raise BrokenPipeError
-
-        self.bytes_in += len(data)
-        return data
-
-    @override
-    async def write(
-        self, frame: bytes, compress_after: bool = False, urgent: bool = False, for_time: bool = False
-    ) -> None:
-        """
-        Write the next encoded packet.
-
-        **A client that stopped reading stops only itself.** The send
-        waits for room on its own connection and the loop goes on:
-        list-sessions, a later attach and every other client of the
-        server keep working while this one holds a full buffer. Past
-        `TOO_SLOW_BYTES` the client is left behind. Lillecarl/pyterm#420.
-
-        **Compressed under the lock**, so the zstd stream holds the
-        frames in the order they go out, which is the order the client
-        decompresses them in. Lillecarl/pyterm#635.
-        """
-        if self._closed:
-            raise BrokenPipeError
-
-        data = frame
-
-        # Counted before the lock, so that a write waiting for its
-        # turn is counted while it waits: the lock serialises the
-        # packets (one send, then the next, never interleaved), and
-        # this count is what bounds how much they may hold together.
-        # Judged on what already waits and not on this packet: a window
-        # pane's frame alone can be megabytes. Lillecarl/pyterm#631.
-        if self._outstanding > TOO_SLOW_BYTES:
-            raise BrokenPipeError
-        self._outstanding += len(data)
-
-        try:
-            async with self._turns.turn(urgent):
-                wire = await self._compressed(data) if self._compressor is not None else data
-                await self._send_all(wire)
-                if for_time:
-                    self.bytes_out_for_time += len(wire)
-                if compress_after:
-                    self._compressor = Compressor()
-        finally:
-            self._outstanding -= len(data)
-            if not self._outstanding and self._empty is not None:
-                self._empty.set()
-
-    async def _compressed(self, data: bytes) -> bytes:
-        """
-        `data` in the zstd stream. Called inside the write's turn, so
-        the stream takes the packets in the order they go out.
-        """
-        assert self._compressor is not None
-        if len(data) < COMPRESS_IN_A_THREAD:
-            return self._compressor.compress(data)
-        return await anyio.to_thread.run_sync(self._compressor.compress, data)
-
-    async def _send_all(self, data: bytes) -> None:
-        "Send every byte, waiting for room rather than blocking the loop."
-        view = memoryview(data)
-        while view:
-            try:
-                sent = self.socket.send(view)
-            except BlockingIOError:
-                try:
-                    await anyio.wait_writable(self.socket)
-                except anyio.ClosedResourceError, OSError:
-                    # `close()` says the socket is going (it calls
-                    # `notify_closing`, which wakes this), or the peer
-                    # is gone. Either way this connection is over.
-                    raise BrokenPipeError
-                continue
-            except OSError:
-                raise BrokenPipeError
-            self.bytes_out += sent
-            view = view[sent:]
-
-    @override
-    def close(self) -> None:
-        """
-        Close connection.
-        """
-        if self._closed:
-            return
-        self._closed = True
-        if self._empty is not None:
-            self._empty.set()
-        # **Only the sending side shuts here**; `linger` closes the
-        # descriptor. A close with the far end's bytes unread fails its
-        # next write, and an asyncio peer -- asyncssh's forwarder, in
-        # front of an SSH client -- then drops what it had not read yet:
-        # the exit packet of a hangup, the notice of a restart.
-        # Lillecarl/pyterm#712, Lillecarl/pyterm#768.
-        with contextlib.suppress(OSError):
-            self.socket.shutdown(socket.SHUT_WR)
-        # Wake whatever is parked on this descriptor. No loop here:
-        # nothing is parked on it either.
-        with contextlib.suppress(Exception):
-            anyio.notify_closing(self.socket)
-
-    @override
-    async def linger(self) -> None:
-        """
-        Read until the far end closes too, for at most `LINGER_SECONDS`,
-        then close the descriptor. What arrives now is dropped.
-        """
-        self.close()
-        try:
-            with anyio.move_on_after(LINGER_SECONDS):
-                while True:
-                    await anyio.wait_readable(self.socket)
-                    try:
-                        if not self.socket.recv(READ_SIZE):
-                            break
-                    except BlockingIOError:
-                        continue
-        except anyio.ClosedResourceError, OSError:
-            pass
-        finally:
-            with contextlib.suppress(OSError):
-                self.socket.close()

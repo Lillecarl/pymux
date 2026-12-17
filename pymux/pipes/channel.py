@@ -12,20 +12,37 @@ from collections import deque
 from typing import TYPE_CHECKING, override
 
 import anyio
+from libpymux.dialing import LABEL
 from libpymux.protocol import Message
 from libpymux.wire import Compressor, PacketReader
 from pywire.session import SessionLost
 
 from .base import BrokenPipeError, PipeConnection, Turns
-from .posix import COMPRESS_IN_A_THREAD, LINGER_SECONDS, TOO_SLOW_BYTES
 
 if TYPE_CHECKING:
     from pywire.session import Channel
 
-__all__ = ["LABEL", "ChannelConnection"]
+__all__ = ["COMPRESS_IN_A_THREAD", "LABEL", "LINGER_SECONDS", "TOO_SLOW_BYTES", "ChannelConnection"]
 
-#: The label of a channel that carries a connection.
-LABEL = "pymux"
+#: What may wait to be sent to one client before it is left behind.
+#:
+#: Past a megabyte the client is not reading slowly, it is not reading at
+#: all -- suspended with ctrl+z, a laptop asleep -- and an animating pane
+#: would pile up one parked write after another for as long as the
+#: server runs. tmux leaves such a client behind too ("client is too
+#: slow"): the person who comes back reads an ended attachment, and the
+#: server goes on. Lillecarl/pyterm#420.
+TOO_SLOW_BYTES = 1024 * 1024
+
+#: A packet this big or bigger is compressed in a worker thread. zstd
+#: lets go of the GIL while it works, and a window pane's raw frame of
+#: 5.6 MB takes 5 to 9 ms at level 1. A smaller packet costs less on the
+#: loop than the trip to a thread. Lillecarl/pyterm#634.
+COMPRESS_IN_A_THREAD = 64 * 1024
+
+#: How long a closed connection reads on, for the far end to read what
+#: it was sent and close its side too.
+LINGER_SECONDS = 2.0
 
 #: What ends a channel for good, as a socket's errors do.
 _GONE = (anyio.EndOfStream, anyio.ClosedResourceError, anyio.BrokenResourceError, SessionLost)

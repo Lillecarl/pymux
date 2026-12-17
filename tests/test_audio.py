@@ -11,11 +11,11 @@ callback does.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import math
 import os
 import shutil
-import socket
 import statistics
 import struct
 import sys
@@ -34,12 +34,14 @@ if not (shutil.which("pipewire") and shutil.which("wireplumber") and shutil.whic
     pytest.skip("PipeWire is not on the PATH", allow_module_level=True)
 pytest.importorskip("opuslib")
 
+from libpymux.dialing import ChannelStream, dialing_unix
 from libpymux.protocol import Field, Packet
 from libpymux.wire import PacketReader, encode_json, encode_msgpack
 from prompt_toolkit.output import ColorDepth
 
 from pymux.audio import programs
 from pymux.client.audio import AudioClient, PipeWireDevices
+from pymux.client.sender import Sender
 from pymux.core.main import Pymux
 from pymux.enums import AudioFrame, AudioServerMode
 
@@ -233,21 +235,26 @@ class Attached:
     """
     A client attached over the server's socket that plays sound, and
     nothing else a terminal does: what `client/terminal.py` sends and
-    answers about sound, with its writes locked as a real client's are.
+    answers about sound, with a send from the microphone's thread handed
+    to the loop as a real client's is.
     """
 
-    def __init__(self, path: str, devices, client_id: str) -> None:
+    def __init__(self, stream: ChannelStream, devices, client_id: str) -> None:
         self.client_id = client_id
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.connect(path)
-        self._lock = threading.Lock()
+        self.stream = stream
+        self.sender = Sender()
+        self.sender.open(stream)
+        self._loop_thread = threading.get_ident()
+        self._loop = asyncio.get_running_loop()
         self._encode = encode_json
         self.audio = AudioClient(devices, self.send)
 
     def send(self, packet: dict) -> None:
-        with self._lock:
-            with contextlib.suppress(OSError):
-                self.sock.sendall(self._encode(packet))
+        if threading.get_ident() != self._loop_thread:
+            with contextlib.suppress(RuntimeError):
+                self._loop.call_soon_threadsafe(self.send, packet)
+            return
+        self.sender.send(self._encode(packet))
 
     def attach(self) -> None:
         self.send({"cmd": "size", "data": [24, 80]})
@@ -267,16 +274,15 @@ class Attached:
     async def read(self) -> None:
         reader = PacketReader()
         while True:
-            await anyio.wait_readable(self.sock)
-            data = self.sock.recv(1 << 20)
-            if not data:
+            try:
+                data = await self.stream.receive()
+            except anyio.EndOfStream, anyio.BrokenResourceError:
                 return
             for packet in reader.feed(data):
                 kind = packet.get(Field.CMD)
                 if kind == Packet.WIRE:
-                    with self._lock:
-                        self.sock.sendall(self._encode({"cmd": "wire", "wire": "msgpack"}))
-                        self._encode = encode_msgpack
+                    self.send({"cmd": "wire", "wire": "msgpack"})
+                    self._encode = encode_msgpack
                 elif kind == Packet.ECHO:
                     self.send({"cmd": "echo", "time": packet.get(Field.TIME)})
                 else:
@@ -284,7 +290,6 @@ class Attached:
 
     def close(self) -> None:
         self.audio.close()
-        self.sock.close()
 
 
 @asynccontextmanager
@@ -296,24 +301,25 @@ async def carrying(pymux, devices, client_id="the-client", frame=AudioFrame.MS_1
     2.5, and a Python fake device 400 times a second under the gate's
     load measures the load, not the sound.
     """
-    client = Attached(pymux.socket_name, devices, client_id)
-    client.attach()
-    try:
-        async with anyio.create_task_group() as tasks:
-            tasks.start_soon(client.read)
-            await once(lambda: client_id in pymux.audio.links, 10.0, "the client never played sound")
-            for client_state in pymux.clients:
-                if getattr(client_state.client, "client_id", None) == client_id:
-                    client_state.options.audio_frame = frame
-            pymux.audio.client_options_changed()
-            await once(lambda: client.audio.frame_ms == frame.ms, 10.0, "the client never heard its frame")
-            try:
-                yield client
-            finally:
-                tasks.cancel_scope.cancel()
-    finally:
-        # After the reader: a socket closed under its wait reads EBADF.
-        client.close()
+    async with dialing_unix(pymux.socket_name) as stream:
+        client = Attached(stream, devices, client_id)
+        client.attach()
+        try:
+            async with anyio.create_task_group() as tasks:
+                tasks.start_soon(client.sender.run)
+                tasks.start_soon(client.read)
+                await once(lambda: client_id in pymux.audio.links, 10.0, "the client never played sound")
+                for client_state in pymux.clients:
+                    if getattr(client_state.client, "client_id", None) == client_id:
+                        client_state.options.audio_frame = frame
+                pymux.audio.client_options_changed()
+                await once(lambda: client.audio.frame_ms == frame.ms, 10.0, "the client never heard its frame")
+                try:
+                    yield client
+                finally:
+                    tasks.cancel_scope.cancel()
+        finally:
+            client.close()
 
 
 @asynccontextmanager

@@ -5,18 +5,14 @@ at a time, at a `wire` packet. Lillecarl/pyterm#635.
 
 from __future__ import annotations
 
-import socket
-
-import anyio
+from channel_ends import two_ends
 from fairclock import anyio as fair_anyio
-from libpymux.protocol import READ_SIZE
 from libpymux.wire import MSGPACK, MSGPACK_ZSTD, Compressor, PacketReader, encode_json, encode_msgpack
 
 from pymux.client.terminal import TerminalClient
 from pymux.connection.server import ServerConnection
 from pymux.core.main import Pymux
 from pymux.pipes.memory import connect_in_memory
-from pymux.pipes.posix import COMPRESS_IN_A_THREAD, PosixSocketConnection
 
 TURN = {"cmd": "wire", "wire": MSGPACK}
 
@@ -104,59 +100,21 @@ async def test_a_server_keeps_json_for_a_client_that_does_not():
         pymux.stop()
 
 
-async def test_a_socket_compresses_for_a_client_that_asks():
-    "The socket route, which an ssh channel ends in."
+async def test_a_session_compresses_for_a_client_that_asks():
+    "The socket route, which an ssh channel ends in: a pywire channel. Lillecarl/pyterm#1135."
     pymux = Pymux()
-    async with pymux.running():
-        server_socket, client_socket = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
-        client_socket.setblocking(False)
-        ServerConnection(pymux, PosixSocketConnection(server_socket))
-        client_socket.sendall(encode_json({**START_GUI, "wire": [MSGPACK_ZSTD, MSGPACK]}))
+    async with pymux.running(), two_ends() as ends:
+        ServerConnection(pymux, ends.server)
+        await ends.client.write(encode_json({**START_GUI, "wire": [MSGPACK_ZSTD, MSGPACK]}))
 
-        reader = PacketReader()
         said: list = []
         with fair_anyio.fail_after(10):
             while not any(packet.get("cmd") == "out" for packet in said):
-                await anyio.wait_readable(client_socket)
-                said += reader.feed(client_socket.recv(READ_SIZE))
+                said.append(await ends.client.read())
 
         assert said[0] == {"cmd": "wire", "wire": MSGPACK_ZSTD}
-        assert reader.zstd
+        assert ends.client._reader.zstd
         pymux.stop()
-        client_socket.close()
-
-
-async def test_a_frame_compressed_in_a_thread_keeps_its_place_in_the_stream():
-    """
-    A packet past `COMPRESS_IN_A_THREAD` is compressed off the loop, and
-    a small one written while it is goes into the zstd stream after it.
-    Lillecarl/pyterm#634.
-    """
-    server_socket, client_socket = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
-    client_socket.setblocking(False)
-    connection = PosixSocketConnection(server_socket)
-    turn = {"cmd": "wire", "wire": MSGPACK_ZSTD}
-    big = {"cmd": "out", "data": "".join("%08d" % n for n in range(COMPRESS_IN_A_THREAD))}
-    small = {"cmd": "out", "data": "after"}
-    reader = PacketReader()
-    said: list = []
-
-    async def read_all() -> None:
-        while len(said) < 3:
-            await anyio.wait_readable(client_socket)
-            said.extend(reader.feed(client_socket.recv(READ_SIZE)))
-
-    with fair_anyio.fail_after(10):
-        async with anyio.create_task_group() as tasks:
-            tasks.start_soon(read_all)
-            await connection.write(encode_json(turn), compress_after=True)
-            tasks.start_soon(connection.write, encode_msgpack(big))
-            await anyio.sleep(0)
-            await connection.write(encode_msgpack(small))
-
-    assert said == [turn, big, small]
-    connection.close()
-    client_socket.close()
 
 
 async def test_the_memory_pipe_never_compresses():

@@ -3,26 +3,21 @@
 session, where `tests/test_a_session_on_a_pyte_screen.py` judges the
 screen with no transport at all. Lillecarl/pyterm#483.
 
-A socketpair and not a listener: the server end is the same
-`PosixSocketConnection` an accepted socket becomes, so the bytes are the
-socket route's and no path on disk is needed.
+The server listens on a socket and the viewer's stream is a dialed
+pywire session, the route `pymux web` takes. Lillecarl/pyterm#1135.
 """
 
 from __future__ import annotations
 
-import contextvars
 import json
 import re
-import socket
 import time
 
 import anyio
 import pytest
-from anyio.abc import UNIXSocketStream
+from libpymux.dialing import dialing_unix
 
-from pymux.connection.server import ServerConnection
 from pymux.core.main import Pymux
-from pymux.pipes.posix import PosixSocketConnection
 from pymux.web.session import run_session
 
 
@@ -79,17 +74,11 @@ async def until(question, complaint, seconds: float = 10.0) -> None:
     pytest.fail(complaint())
 
 
-async def test_a_session_travels_over_the_socket(pymux):
-    ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+async def test_a_session_travels_over_the_socket(pymux, tmp_path):
+    path = pymux.serving.listen_on_socket(str(tmp_path / "s"))
     viewer = Viewer()
 
-    async with pymux.running():
-        context = contextvars.copy_context()
-        connection = context.run(lambda: ServerConnection(pymux, PosixSocketConnection(theirs)))
-        pymux.connections.append(connection)
-
-        stream = await UNIXSocketStream.from_socket(ours)
-
+    async with pymux.running(), dialing_unix(path) as stream:
         async with anyio.create_task_group() as tasks:
             tasks.start_soon(run_session, stream, viewer.take, viewer.messages(), 12, 60)
 
