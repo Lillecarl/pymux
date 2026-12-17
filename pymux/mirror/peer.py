@@ -40,6 +40,7 @@ from pyte.sequences.file_transfer import Malformed as TransferMalformed
 from pyte.sequences.file_transfer import TransferCommand
 from pyte.sequences.kitty_clipboard import strict_b64decode
 from pyte.sequences.kitty_dnd import DndPacket, Malformed
+from pywire.session import SessionLost
 
 from ..client.defaults import is_ssh_url
 from ..client.forwards import Forwards
@@ -518,6 +519,8 @@ class Peer:
         #: How many carriers the session had run over when the owner said
         #: it restarts: a later one is the next server's.
         self._carriers_at_restart = 0
+        #: Set when that count is taken.
+        self._restart_heard = anyio.Event()
         #: The link while it is gone, as an SSH client's (`relink`). A
         #: sleep here breaks only a link that crosses the network.
         self.relink: Relink[PeerStream] = Relink(
@@ -863,31 +866,40 @@ class Peer:
             async with anyio.create_task_group() as tasks:
                 self._tasks = tasks
                 tasks.start_soon(self._write, stream)
-                reader = PacketReader()
-                while refused is None:
-                    try:
-                        data = await stream.receive()
-                    except anyio.EndOfStream:
-                        ended = True
-                        break
-                    except (anyio.BrokenResourceError, anyio.ClosedResourceError) as error:
-                        if str(error):
-                            lost = ConnectionResetError(str(error))
-                        break
-                    self.tree.pymux.peers.bytes_down += len(data)
-                    for packet in reader.feed(data):
-                        self.traffic.received(packet.get(Field.CMD))
-                        if self.accepted:
-                            self._take(packet)
-                            continue
-                        refused = self._refusal(packet)
-                        if refused is not None:
+                # The carrier of an owner that said it restarts going ends the
+                # reading, as the connection's end does: the next server ends
+                # it only once it serves.
+                self._restart_heard = anyio.Event()
+                reading = anyio.CancelScope()
+                tasks.start_soon(self._until_the_old_owner_goes, stream, reading)
+                with reading:
+                    reader = PacketReader()
+                    while refused is None:
+                        try:
+                            data = await stream.receive()
+                        except anyio.EndOfStream:
+                            ended = True
                             break
-                        if self.accepted and self.can(Capability.FORWARDS):
-                            tasks.start_soon(self._forwards_back, stream)
-                        if self.accepted:
-                            # Whether anybody here answers the owner's polkit requests.
-                            self.tree.pymux.polkit.tell_owners()
+                        except (anyio.BrokenResourceError, anyio.ClosedResourceError) as error:
+                            if str(error):
+                                lost = ConnectionResetError(str(error))
+                            break
+                        self.tree.pymux.peers.bytes_down += len(data)
+                        for packet in reader.feed(data):
+                            self.traffic.received(packet.get(Field.CMD))
+                            if self.accepted:
+                                self._take(packet)
+                                continue
+                            refused = self._refusal(packet)
+                            if refused is not None:
+                                break
+                            if self.accepted and self.can(Capability.FORWARDS):
+                                tasks.start_soon(self._forwards_back, stream)
+                            if self.accepted:
+                                # Whether anybody here answers the owner's polkit requests.
+                                self.tree.pymux.polkit.tell_owners()
+                if reading.cancelled_caught:
+                    ended = True
                 if refused is not None:
                     self.error = refused
                     logger.warning("The link to %s cannot work: %s", self.address, refused)
@@ -912,6 +924,9 @@ class Peer:
             self.say(None)
             return None
         if self.restart is not None:
+            if ended:
+                # Over each pane, as a client draws it, until the first frame of the next connection.
+                self._waiting.show(self.restart[0], max(0.0, self.restart[1] - anyio.current_time()), None, True)
             if ended and await stream.next_connection(self._carriers_at_restart, self.restart[1]):
                 logger.info("The link to %s goes on, on the session the server kept.", self.address)
                 return _KEPT
@@ -919,6 +934,12 @@ class Peer:
             lost = Restarting(*self.restart)
         logger.info("The link to %s went: %s", self.address, why(lost))
         return lost
+
+    async def _until_the_old_owner_goes(self, stream: PeerStream, reading: anyio.CancelScope) -> None:
+        await self._restart_heard.wait()
+        with suppress(SessionLost):
+            await stream.stream.session.wait_for_carrier_end(self._carriers_at_restart)
+        reading.cancel()
 
     async def _write(self, stream: anyio.abc.ByteStream) -> None:
         # A send that fails ends the link the read loop is holding.
@@ -1014,6 +1035,7 @@ class Peer:
             )
             if self.stream is not None:
                 self._carriers_at_restart = self.stream.stream.session.carriers
+                self._restart_heard.set()
             return
         if packet.get(Field.CMD) == Packet.TREE:
             if packet.get(Field.SERVER):

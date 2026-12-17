@@ -94,6 +94,8 @@ class PosixClient(TerminalClient):
         #: How many carriers the session had run over when the server said
         #: it restarts: a later one is the next server's.
         self._carriers_at_notice: int | None = None
+        #: Set when that count is taken.
+        self._notice_heard = anyio.Event()
 
         #: Sound, where this machine can play it. Lillecarl/pyterm#659.
         devices = sound_devices()
@@ -203,7 +205,28 @@ class PosixClient(TerminalClient):
         return ended
 
     async def _read_server(self, stream: ChannelStream, tasks: anyio.abc.TaskGroup) -> None:
-        "Handle the server's packets until the connection ends."
+        """
+        Handle the server's packets until the connection ends, or the
+        carrier of a server that said it restarts goes: the next server
+        ends the connection only once it serves, and the person reads
+        the notice meanwhile.
+        """
+        self._notice_heard = anyio.Event()
+        async with anyio.create_task_group() as reading:
+            reading.start_soon(self._until_the_old_server_goes, stream, reading.cancel_scope)
+            await self._read_packets(stream, tasks)
+            reading.cancel_scope.cancel()
+
+    async def _until_the_old_server_goes(self, stream: ChannelStream, reading: anyio.CancelScope) -> None:
+        await self._notice_heard.wait()
+        marker = self._carriers_at_notice
+        if marker is None:
+            return
+        with contextlib.suppress(SessionLost):
+            await stream.session.wait_for_carrier_end(marker)
+        reading.cancel()
+
+    async def _read_packets(self, stream: ChannelStream, tasks: anyio.abc.TaskGroup) -> None:
         reader = PacketReader()
         while True:
             try:
@@ -219,6 +242,7 @@ class PosixClient(TerminalClient):
                 self._process(packet)
                 if self.restart_wait is not None and self._carriers_at_notice is None:
                     self._carriers_at_notice = stream.session.carriers
+                    self._notice_heard.set()
 
     async def _read_keyboard(self, stdin_fd: int, attachment: anyio.CancelScope) -> None:
         """

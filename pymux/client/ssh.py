@@ -400,6 +400,8 @@ class SshClient(TerminalClient):
         #: How many carriers the session had run over when the server said
         #: it restarts: a later one is the next server's.
         self._carriers_at_notice: int | None = None
+        #: Set when that count is taken.
+        self._notice_heard = anyio.Event()
         #: The link while it is gone. Lambdas, so a test that replaces
         #: `connect` is the one dialled. Lillecarl/pyterm#258.
         self.relink: Relink[Link] = Relink(
@@ -696,50 +698,14 @@ class SshClient(TerminalClient):
                 report_forwards(self, self._forwards_moved)
                 self._forwards_moved = ""
 
-                async for packet in self._packets(stream):
-                    if packet[Field.CMD] == Packet.FORWARD:
-                        # Opening one is a coroutine and `_process` is
-                        # not, so it goes to the scope that owns this
-                        # attachment rather than blocking the reader.
-                        tasks.start_soon(
-                            self._while_the_link_holds,
-                            forward_asked,
-                            self,
-                            connection,
-                            packet,
-                        )
-                        continue
-
-                    if packet[Field.CMD] == Packet.OPEN and packet.get(Field.FORWARD):
-                        # A URL that names loopback, which is this
-                        # machine to the browser and the other machine
-                        # to the pane that printed it. The port has to
-                        # be here before the page is.
-                        # Lillecarl/pyterm#439.
-                        tasks.start_soon(
-                            self._while_the_link_holds,
-                            open_asked,
-                            self,
-                            connection,
-                            packet,
-                        )
-                        continue
-
-                    if packet[Field.CMD] == Packet.FORWARD_URL:
-                        tasks.start_soon(self._while_the_link_holds, forward_url_asked, self, connection, packet)
-                        continue
-
-                    if packet[Field.CMD] == Packet.REPORT_FORWARDS:
-                        report_forwards(self)
-                        continue
-
-                    if packet[Field.CMD] == Packet.BROWSER:
-                        tasks.start_soon(self._while_the_link_holds, browser_asked, self, connection, packet)
-                        continue
-
-                    self._process(packet)
-                    if self.restart_wait is not None and self._carriers_at_notice is None:
-                        self._carriers_at_notice = stream.session.carriers
+                # The carrier of a server that said it restarts going ends
+                # the reading, as the connection's end does: the next
+                # server ends it only once it serves.
+                reading = anyio.CancelScope()
+                self._notice_heard = anyio.Event()
+                tasks.start_soon(self._until_the_old_server_goes, stream, reading)
+                with reading:
+                    await self._read(stream, connection, tasks)
             except Exception as error:
                 lost = error
             finally:
@@ -764,6 +730,63 @@ class SshClient(TerminalClient):
                     self.audio.close()
 
         return lost
+
+    async def _until_the_old_server_goes(self, stream: ChannelStream, reading: anyio.CancelScope) -> None:
+        await self._notice_heard.wait()
+        marker = self._carriers_at_notice
+        if marker is None:
+            return
+        with contextlib.suppress(SessionLost):
+            await stream.session.wait_for_carrier_end(marker)
+        reading.cancel()
+
+    async def _read(self, stream: ChannelStream, connection: SSHClientConnection, tasks: anyio.abc.TaskGroup) -> None:
+        "Handle the server's packets until the connection ends."
+        async for packet in self._packets(stream):
+            if packet[Field.CMD] == Packet.FORWARD:
+                # Opening one is a coroutine and `_process` is
+                # not, so it goes to the scope that owns this
+                # attachment rather than blocking the reader.
+                tasks.start_soon(
+                    self._while_the_link_holds,
+                    forward_asked,
+                    self,
+                    connection,
+                    packet,
+                )
+                continue
+
+            if packet[Field.CMD] == Packet.OPEN and packet.get(Field.FORWARD):
+                # A URL that names loopback, which is this
+                # machine to the browser and the other machine
+                # to the pane that printed it. The port has to
+                # be here before the page is.
+                # Lillecarl/pyterm#439.
+                tasks.start_soon(
+                    self._while_the_link_holds,
+                    open_asked,
+                    self,
+                    connection,
+                    packet,
+                )
+                continue
+
+            if packet[Field.CMD] == Packet.FORWARD_URL:
+                tasks.start_soon(self._while_the_link_holds, forward_url_asked, self, connection, packet)
+                continue
+
+            if packet[Field.CMD] == Packet.REPORT_FORWARDS:
+                report_forwards(self)
+                continue
+
+            if packet[Field.CMD] == Packet.BROWSER:
+                tasks.start_soon(self._while_the_link_holds, browser_asked, self, connection, packet)
+                continue
+
+            self._process(packet)
+            if self.restart_wait is not None and self._carriers_at_notice is None:
+                self._carriers_at_notice = stream.session.carriers
+                self._notice_heard.set()
 
     async def _next_on_the_session(self, stream: ChannelStream, until: float) -> ChannelStream | Wait | None:
         """
