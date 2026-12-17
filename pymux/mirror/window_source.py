@@ -8,6 +8,8 @@ or VP9 when the window's `window-codec` says so and the peer decodes it.
 **One frame is in flight at a time**, until the peer says it took it,
 and only then is the window let draw its next. A peer that watches the
 pane nowhere gets no frames, and the window waits as a hidden one does.
+The frames go on a connection of their own beside the link, as a
+terminal pane's do (`PANE_LABEL`). Lillecarl/pyterm#1135.
 """
 
 from __future__ import annotations
@@ -21,11 +23,16 @@ from prompt_toolkit.layout.containers import WritePosition
 
 from ..graphics.window_frames import frame_parts, video_parts
 from ..log import logger
+from ..pipes.base import BrokenPipeError
 from ..wayland.wayland import CompositorChild
 from ..wayland.window_pane import now
+from .source import PANE_LABEL
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from pymux.core.pane import Pane
+    from pymux.pipes.base import PipeConnection
     from pymux.wayland.window_pane import WindowWidget
 
     from .link import PeerLink
@@ -54,13 +61,21 @@ class MirrorWindowSource:
         self._serial: int | None = None
         #: The VP9 stream to this peer; a new one starts on a keyframe.
         self._encoder: Any = None
+        #: Set when a frame may go (`send`).
+        self._wanted = anyio.Event()
+        #: This window's own connection, once open (`run`).
+        self.pipe: PipeConnection | None = None
 
     def start(self) -> None:
+        self.link.connection.spawn(self.run())
         self.send()
 
     def stop(self) -> None:
         self.stopped = True
         self._taken.set()
+        self._wanted.set()
+        if self.pipe is not None:
+            self.pipe.close()
 
     def pause(self) -> None:
         self.paused = True
@@ -91,14 +106,35 @@ class MirrorWindowSource:
             self._again = True
             return
         self._in_flight = True
-        self.link.connection.spawn(self._send())
+        self._wanted.set()
 
     async def _drained(self) -> None:
         "What the window's pacer waits on: the peer took the frame."
         if self._in_flight:
             await self._taken.wait()
 
-    async def _send(self) -> None:
+    async def run(self) -> None:
+        "Open this window's connection, and send a frame each time one may go, until the mirror stops."
+        try:
+            self.pipe = pipe = await self.link.connection.pipe_connection.open_beside(PANE_LABEL)
+        except BrokenPipeError:
+            return
+        try:
+            encode = await self.link.turn(pipe)
+            while not self.stopped:
+                await self._wanted.wait()
+                if self.stopped:
+                    break
+                self._wanted = anyio.Event()
+                await self._send(pipe, encode)
+        except BrokenPipeError:
+            pass
+        finally:
+            pipe.close()
+            self.pipe = None
+            self.link.mirrors_sent += pipe.bytes_out
+
+    async def _send(self, pipe: PipeConnection, encode: Callable[[Message], bytes]) -> None:
         widget = self.widget
         found = self.link.connection.pymux.place_of_pane_id(self.pane.pane_id)
         codec = str(found[1].options.window_codec) if found is not None else ""
@@ -126,11 +162,13 @@ class MirrorWindowSource:
             self._in_flight = False
             view.shown(False)
             return
+        view.shown(True)
         for part in parts:
             del part[Field.IMAGE]
             part.pop(Field.AFTER, None)
-            self.link.queue({**part, Field.CMD: Packet.MIRROR_WINDOW_FRAME, Field.PANE_ID: int(self.pane.pane_id)})
-        view.shown(True)
+            encoded = encode({**part, Field.CMD: Packet.MIRROR_WINDOW_FRAME, Field.PANE_ID: int(self.pane.pane_id)})
+            self.link.traffic.sent(Packet.MIRROR_WINDOW_FRAME, len(encoded))
+            await pipe.write(encoded)
 
     def input(self, data: dict[str, Any]) -> None:
         "What a person at the peer did in the pane, as `mirror-window-input` carries it."

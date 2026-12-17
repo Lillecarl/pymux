@@ -227,7 +227,8 @@ class PeerLink:
     @property
     def bytes_out(self) -> int:
         "What the link and the mirrors' connections beside it sent, as the wire carried it."
-        live = sum(source.pipe.bytes_out for source in self.sources.values() if source.pipe is not None)
+        sources = [*self.sources.values(), *self.windows.values()]
+        live = sum(source.pipe.bytes_out for source in sources if source.pipe is not None)
         return self.connection.pipe_connection.bytes_out + self.mirrors_sent + live
 
     def queue(self, packet: Message) -> None:
