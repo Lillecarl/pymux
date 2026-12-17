@@ -58,7 +58,7 @@ from .files import LinkFiles
 from .plugin_messages import PluginAsks, plugin_answer
 from .source import MirrorSource
 from .traffic import Side, Traffic
-from .tree import SIZES_KEY, TREE_KEY, TREE_LABEL, Tree, status_key, tree_of
+from .tree import SIZES_KEY, TERMINAL_KEY, TREE_KEY, TREE_LABEL, Tree, status_key, tree_of
 from .window_source import MirrorWindowSource
 
 if TYPE_CHECKING:
@@ -438,7 +438,7 @@ class PeerLink:
             return
         try:
             async with anyio.create_task_group() as tasks:
-                tasks.start_soon(self._read_sizes, pipe)
+                tasks.start_soon(self._read_peer_puts, pipe)
                 for pane in list(self.connection.pymux.panes_by_id.values()):
                     self.send_program_status(pane)
                 await self._watched.wait()
@@ -459,17 +459,19 @@ class PeerLink:
             self.tree_pipe = None
             self.mirrors_sent += pipe.bytes_out
 
-    async def _read_sizes(self, pipe: KeyedPipe) -> None:
-        "Take the room the peer has for each window, each time it puts it on the tree's pipe."
+    async def _read_peer_puts(self, pipe: KeyedPipe) -> None:
+        "Take what the peer puts on the tree's pipe: the room it has for each window, and what its terminals say."
+        takers = {SIZES_KEY: self._on_sizes, TERMINAL_KEY: self._on_terminal}
         with suppress(BrokenPipeError):
             while True:
                 key, value = await pipe.receive()
-                if key != SIZES_KEY or value is None:
+                take = takers.get(key)
+                if take is None or value is None:
                     continue
                 packet = decode_value(value)
                 if isinstance(packet, dict):
-                    self.traffic.received(Packet.PEER_SIZES)
-                    self._on_sizes(packet)
+                    self.traffic.received(packet.get(Field.CMD))
+                    take(packet)
 
     def _tree_now(self) -> Message | None:
         "The tree as it stands, or None when the peer has it and owes no answer."
@@ -891,7 +893,6 @@ class PeerLink:
             source.focused = bool(packet.get(Field.FOCUSED))
             self.connection.pymux.focus.sync_panes()
 
-    @_PACKETS.handles(Packet.PEER_TERMINAL)
     def _on_terminal(self, packet: Message) -> None:
         cell_size = packet.get(Field.CELL_SIZE)
         color_base = packet.get(Field.COLOR_BASE)

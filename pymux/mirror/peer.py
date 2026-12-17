@@ -68,7 +68,7 @@ from .program import HOLD_FOR_FRESH, RemoteProgram
 from .rows import server_label
 from .source import PANE_LABEL
 from .traffic import Side, Traffic
-from .tree import SIZES_KEY, TREE_LABEL, MirrorTree
+from .tree import SIZES_KEY, TERMINAL_KEY, TREE_LABEL, MirrorTree
 from .tunnel import Tunnels
 
 if TYPE_CHECKING:
@@ -435,7 +435,7 @@ class Peer:
         "_panes": Keep.DROPPED,
         "_held_status": Keep.DROPPED,
         "_tree_pipe": Keep.DROPPED,
-        "_sizes": Keep.DROPPED,
+        "_puts": Keep.DROPPED,
         "told": Keep.DROPPED,
         "copies": Keep.DROPPED,
         "connected": Keep.DROPPED,
@@ -474,10 +474,10 @@ class Peer:
         self._panes: dict[int, ChannelConnection] = {}
         #: Program status the owner sent for a pane the tree does not hold yet (`_read_tree`).
         self._held_status: dict[int, Message] = {}
-        #: The tree's pipe of the link now, which carries `_sizes` back.
+        #: The tree's pipe of the link now, which carries `_puts` back.
         self._tree_pipe: KeyedPipe | None = None
-        #: The room each window has here, encoded (`tell_sizes`): each new tree pipe gets it.
-        self._sizes: bytes | None = None
+        #: What this side put on the tree's pipe, by key: each new tree pipe gets it all.
+        self._puts: dict[str, Message] = {}
         #: What this side told the owner and still holds, which every
         #: new link hears again (`_hello`).
         self.told = Told(self.send)
@@ -730,27 +730,31 @@ class Peer:
         return packet
 
     def tell_sizes(self, sizes: dict[int, Size]) -> None:
-        "Tell the owner the room each of its windows has here, when that changed, on the tree's pipe."
-        encoded = encode_value(
+        "Tell the owner the room each of its windows has here, when that changed."
+        self._say_keyed(
+            SIZES_KEY,
             {
                 Field.CMD: Packet.PEER_SIZES,
                 Field.SIZES: [[window_id, size.rows, size.columns] for window_id, size in sorted(sizes.items())],
             },
-            compress=False,
         )
-        if encoded == self._sizes:
-            return
-        self._sizes = encoded
-        self._put_sizes()
 
-    def _put_sizes(self) -> None:
-        pipe, encoded = self._tree_pipe, self._sizes
-        if pipe is None or encoded is None:
+    def _say_keyed(self, key: str, packet: Message) -> None:
+        "Put `packet` under `key` on the tree's pipe, and on each tree pipe after, unless it is what was put already."
+        if self._puts.get(key) == packet:
             return
+        self._puts[key] = packet
+        self._put(key, packet)
+
+    def _put(self, key: str, packet: Message) -> None:
+        pipe = self._tree_pipe
+        if pipe is None:
+            return
+        encoded = encode_value(packet, compress=False)
         with suppress(BrokenPipeError):
-            pipe.put(SIZES_KEY, encoded)
-            self.traffic.sent(Packet.PEER_SIZES, len(encoded))
-            self.tree.pymux.peers.bytes_up += len(SIZES_KEY) + len(encoded)
+            pipe.put(key, encoded)
+            self.traffic.sent(packet.get(Field.CMD), len(encoded))
+            self.tree.pymux.peers.bytes_up += len(key) + len(encoded)
 
     @property
     def watching(self) -> bool:
@@ -771,8 +775,8 @@ class Peer:
 
     def tell_terminal(self, terminal: PeerTerminal) -> None:
         "Tell the owner what the terminals here say, when it changed (`Terminals.tell_peers`)."
-        self.told.say(
-            ("terminal",),
+        self._say_keyed(
+            TERMINAL_KEY,
             {
                 Field.CMD: Packet.PEER_TERMINAL,
                 Field.CELL_SIZE: None if terminal.cell_size is None else list(terminal.cell_size),
@@ -987,10 +991,11 @@ class Peer:
         """
         Take the tree and each pane's program status until the pipe ends.
         A status can arrive before a tree that has its pane, so it waits
-        in `_held_status` for the tree. This side's sizes go back on it.
+        in `_held_status` for the tree. This side's `_puts` go back on it.
         """
         self._tree_pipe = pipe
-        self._put_sizes()
+        for key, packet in list(self._puts.items()):
+            self._put(key, packet)
         try:
             while True:
                 before = pipe.bytes_in
