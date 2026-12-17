@@ -169,9 +169,7 @@ class MemoryConnection(PipeConnection):
             self._emptied = None
 
     @override
-    async def write(
-        self, frame: bytes, compress_after: bool = False, urgent: bool = False, for_time: bool = False
-    ) -> None:
+    async def write(self, frame: bytes, compress_after: bool = False, for_time: bool = False) -> None:
         """
         Give the next encoded packet to the peer. Nothing here crosses a
         network, so nothing is compressed (`can_compress`).

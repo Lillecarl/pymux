@@ -435,15 +435,6 @@ class ServerConnection:
                 (self.client.client_id if self.client is not None else "") or "?",
             )
 
-    async def _write_urgent(self, data_obj: object) -> None:
-        "Write a packet ahead of every write that waits for the connection: sound."
-        if self.closed:
-            return
-        try:
-            await self.pipe_connection.write(self.encode(data_obj), urgent=True)
-        except BrokenPipeError:
-            self.detach_and_close()
-
     async def write_packet(self, data_obj: object) -> None:
         """
         Write a packet to the client. (This waits for the write to complete.)

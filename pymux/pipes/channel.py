@@ -17,7 +17,7 @@ from libpymux.protocol import Message
 from libpymux.wire import Compressor, PacketReader
 from pywire.session import SessionLost
 
-from .base import BrokenPipeError, PipeConnection, Turns
+from .base import BrokenPipeError, PipeConnection
 from .keyed import ChannelKeyed
 from .lossy import LossyPipe
 
@@ -65,9 +65,9 @@ class ChannelConnection(PipeConnection):
         self._waiting = 0
         self._nothing_waits = anyio.Event()
         self._nothing_waits.set()
-        #: One write at a time, sound first, so the zstd stream holds the
-        #: packets in the order they go out. Lillecarl/pyterm#659.
-        self._turns = Turns()
+        #: One write at a time, so the zstd stream holds the packets in
+        #: the order they go out.
+        self._turn = anyio.Lock()
         self._compressor: Compressor | None = None
         self.bytes_out = 0
         self.bytes_in = 0
@@ -139,9 +139,7 @@ class ChannelConnection(PipeConnection):
         return self._ready.popleft()
 
     @override
-    async def write(
-        self, frame: bytes, compress_after: bool = False, urgent: bool = False, for_time: bool = False
-    ) -> None:
+    async def write(self, frame: bytes, compress_after: bool = False, for_time: bool = False) -> None:
         """
         Send the next encoded packet. A send waits for room in the
         outbox, and past `TOO_SLOW_BYTES` the client is left behind, as
@@ -153,7 +151,7 @@ class ChannelConnection(PipeConnection):
         if self._nothing_waits.is_set():
             self._nothing_waits = anyio.Event()
         try:
-            async with self._turns.turn(urgent):
+            async with self._turn:
                 wire = await self._compressed(frame) if self._compressor is not None else frame
                 try:
                     await self.channel.send(wire)
