@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 import anyio
 import anyio.abc
 from libpymux.dialing import LOCAL_LINGER, ChannelStream, hosted, unix_opener
-from pywire.session import Settings
+from pywire.session import SessionLost, Settings
 
 from ..client.defaults import is_ssh_url
 from ..client.ssh import CLOSE_SECONDS, open_socket, ssh_opener, ssh_target
@@ -26,8 +26,27 @@ class PeerStream(anyio.abc.ByteStream):
     "The link to a peer: a connection over a session, and the SSH connection under it, if any."
 
     def __init__(self, stream: ChannelStream, connection: SSHClientConnection | None) -> None:
+        #: The connection now. `next_connection` moves it on.
         self.stream = stream
+        #: The first connection, whose close ends the session.
+        self._first = stream
         self.connection = connection
+
+    async def next_connection(self, carriers: int, until: float) -> bool:
+        """
+        Go on beside the connection a restarting server ended, once the
+        next server serves the session on: a carrier past `carriers` says
+        so. False when the session is lost, or no server serves it by the
+        loop's time `until`. Lillecarl/pyterm#1135.
+        """
+        # This side's end too, for the session to let the connection go.
+        await self.stream.send_eof()
+        with anyio.move_on_after(until - anyio.current_time()):
+            with contextlib.suppress(SessionLost, anyio.BrokenResourceError):
+                await self.stream.session.wait_for_carrier(carriers + 1)
+                self.stream = await self.stream.beside()
+                return True
+        return False
 
     async def receive(self, max_bytes: int = 65536) -> bytes:
         return await self.stream.receive(max_bytes)
@@ -41,6 +60,7 @@ class PeerStream(anyio.abc.ByteStream):
     async def aclose(self) -> None:
         with anyio.move_on_after(CLOSE_SECONDS, shield=True):
             await self.stream.aclose()
+            await self._first.aclose()
         if self.connection is None:
             return
         self.connection.close()

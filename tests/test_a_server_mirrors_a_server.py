@@ -44,6 +44,7 @@ from test_kittys_clipboard import hear_the_pane
 from test_kittys_clipboard import osc as kitty_osc
 from test_snapshot import _Copied
 from test_ssh_client import create_ssh_server
+from test_the_link_comes_back import restart_as_an_exec
 
 from pymux.answer import Answer, current_answer
 from pymux.client import reconnect as reconnect_module
@@ -1436,6 +1437,8 @@ async def test_a_pane_says_the_owner_restarts_until_its_link_is_back(two_servers
     await link.say_restarting(30.0, "pymux is being upgraded.")
     await until(lambda: dialled.restart is not None, "the peer hears the owner restarts")
     link.detach_and_close()
+    # A next server that knows not the session, as after `kill-server -r`.
+    await restart_as_an_exec(owner, keeping_sessions=False)
     await until(lambda: here.notice is not None, "the pane says the link is gone")
     assert here.notice[0] == "pymux lost the server on %s." % (dialled.server,)
     assert here.notice[1] == "pymux is being upgraded."
@@ -1579,6 +1582,27 @@ async def test_a_refused_key_stops_the_redial(two_servers):
     assert len(tries) == 1
     assert here.notice is not None and here.notice[1] == "Permission denied"
     assert here.notice[-1] == "`connect %s` tries again." % (owner.socket_name,)
+
+
+async def test_a_link_goes_on_on_the_session_an_upgraded_owner_kept(two_servers):
+    "The next server serves the link's session on and ends the connection: the peer links again beside it. Lillecarl/pyterm#1135."
+    owner, peer, client = two_servers
+    there, here = await shown_here(owner, peer, client)
+    (link,) = links_of(owner)
+    (dialled,) = peer.peers.by_address.values()
+    session = dialled._last_session
+
+    await link.say_restarting(30.0, "pymux is being upgraded.")
+    await until(lambda: dialled.restart is not None, "the peer hears the owner restarts")
+    await restart_as_an_exec(owner, keeping_sessions=True)
+
+    await until(lambda: any(one is not link for one in links_of(owner)), "the peer links again")
+    assert dialled._last_session == session, "the peer dialed a new session"
+    there.terminal.terminal_control.feed_output("after the upgrade")
+    await until(
+        lambda: rows_of(here.terminal.terminal_control) == rows_of(there.terminal.terminal_control),
+        "the mirror follows the owner again",
+    )
 
 
 async def test_a_peer_waits_out_an_owner_that_restarts(two_servers):

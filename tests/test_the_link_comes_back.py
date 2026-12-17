@@ -774,7 +774,7 @@ async def test_a_failure_that_does_not_come_back_is_told_as_itself(monkeypatch, 
     assert "cannot reach the server on 127.0.0.1: Permission denied" in capsys.readouterr().err
 
 
-async def _restart(pymux: Pymux, keeping_sessions: bool) -> None:
+async def restart_as_an_exec(pymux: Pymux, keeping_sessions: bool) -> None:
     """
     What the exec of a restart does to the sessions here, once the
     clients read what they were told: the sessions end, and the next
@@ -798,7 +798,7 @@ async def test_a_server_that_upgrades_is_reached_again_on_the_same_session(monke
         session = it.client._last_session
 
         await old.say_restarting(5.0, "pymux is being upgraded.")
-        await _restart(it.pymux, keeping_sessions=True)
+        await restart_as_an_exec(it.pymux, keeping_sessions=True)
 
         await it.until(lambda: len(it.pymux.connections) == 1 and old not in it.pymux.connections, "the attach again")
         assert it.client._last_session == session, "the client dialed a new session"
@@ -821,7 +821,7 @@ async def test_a_server_that_restarts_is_reached_again(monkeypatch):
         for connection in list(it.pymux.connections):
             await connection.say_restarting(5.0, "pymux is being upgraded.")
             connection.close_connection()
-        await _restart(it.pymux, keeping_sessions=False)
+        await restart_as_an_exec(it.pymux, keeping_sessions=False)
 
         await it.until(lambda: "pymux is being upgraded." in it.terminal.said, "the restarting screen")
         it.terminal.type("\r")
@@ -865,7 +865,7 @@ async def test_a_restarting_server_s_refusals_are_waited_out(monkeypatch):
             await connection.say_restarting(5.0, "pymux is being upgraded.")
             dropped.append(connection.closed)
             connection.close_connection()
-        await _restart(it.pymux, keeping_sessions=False)
+        await restart_as_an_exec(it.pymux, keeping_sessions=False)
 
         # What the client left with says which way the notice was lost:
         # an EXIT from the server, or nothing. Lillecarl/pyterm#768.

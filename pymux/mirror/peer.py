@@ -308,6 +308,13 @@ class Peers:
 PLACE_KEPT = 30.0
 
 
+class _Kept:
+    "The owner serves the link's session on after an upgrade: the next connection goes on it."
+
+
+_KEPT = _Kept()
+
+
 class ReturningPlace:
     "Where a client was on a mirrored session before this server upgraded: the owner's ids."
 
@@ -508,6 +515,9 @@ class Peer:
         self._sessions: anyio.abc.TaskGroup | None = None
         #: The session of the last link: the next one replaces it.
         self._last_session: str | None = None
+        #: How many carriers the session had run over when the owner said
+        #: it restarts: a later one is the next server's.
+        self._carriers_at_restart = 0
         #: The link while it is gone, as an SSH client's (`relink`). A
         #: sleep here breaks only a link that crosses the network.
         self.relink: Relink[PeerStream] = Relink(
@@ -820,7 +830,22 @@ class Peer:
         self.tree.pymux.invalidate(Woke.TREE_MIRRORED)
 
     async def _hold(self, stream: PeerStream) -> Exception | None:
-        "Hold one link until it goes: why it went, or None when the owner refused it, so dialling again is no use."
+        """
+        Hold one link until it goes: why it went, or None when the owner
+        refused it, so dialling again is no use. An owner that upgrades
+        serves the session on and ends the connection: the next one goes
+        beside it. Lillecarl/pyterm#1135.
+        """
+        try:
+            while True:
+                lost = await self._hold_connection(stream)
+                if not isinstance(lost, _Kept):
+                    return lost
+        finally:
+            await stream.aclose()
+
+    async def _hold_connection(self, stream: PeerStream) -> Exception | _Kept | None:
+        "Hold the link's current connection until it goes: what `_hold` answers, or `_Kept`."
         self._send, self._receive = anyio.create_memory_object_stream[_Outgoing](math.inf)
         self.accepted = False
         self.error = None
@@ -831,17 +856,21 @@ class Peer:
         self._hello()
         refused: str | None = None
         lost: Exception = ConnectionResetError("the server closed the link")
+        ended = False
         # This runs in the server's own scope: what it raises would end
         # every client, so the link's trouble stays the link's.
         try:
-            async with stream, anyio.create_task_group() as tasks:
+            async with anyio.create_task_group() as tasks:
                 self._tasks = tasks
                 tasks.start_soon(self._write, stream)
                 reader = PacketReader()
                 while refused is None:
                     try:
                         data = await stream.receive()
-                    except (anyio.EndOfStream, anyio.BrokenResourceError, anyio.ClosedResourceError) as error:
+                    except anyio.EndOfStream:
+                        ended = True
+                        break
+                    except (anyio.BrokenResourceError, anyio.ClosedResourceError) as error:
                         if str(error):
                             lost = ConnectionResetError(str(error))
                         break
@@ -883,6 +912,9 @@ class Peer:
             self.say(None)
             return None
         if self.restart is not None:
+            if ended and await stream.next_connection(self._carriers_at_restart, self.restart[1]):
+                logger.info("The link to %s goes on, on the session the server kept.", self.address)
+                return _KEPT
             # An owner that said it restarts is waited for until its window ends.
             lost = Restarting(*self.restart)
         logger.info("The link to %s went: %s", self.address, why(lost))
@@ -980,6 +1012,8 @@ class Peer:
                 str(packet.get(Field.MESSAGE) or "the server restarts"),
                 anyio.current_time() + float(packet.get(Field.WAIT) or 0),
             )
+            if self.stream is not None:
+                self._carriers_at_restart = self.stream.stream.session.carriers
             return
         if packet.get(Field.CMD) == Packet.TREE:
             if packet.get(Field.SERVER):
