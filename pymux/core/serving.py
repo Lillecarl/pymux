@@ -24,6 +24,7 @@ from pywire.session import AnyChannel, Channel, Session, SessionLost, SessionSer
 
 from .. import introspect
 from ..client.memory import MemoryClient
+from ..connection.log_asks import answer_log
 from ..connection.server import ServerConnection
 from ..log import logger
 from ..mirror.plugin_messages import plugin_answerer
@@ -174,7 +175,10 @@ class Serving:
 
     def _answers(self, session: Session) -> dict[str, Handler]:
         "The calls a peer link on `session` makes of this server, which answers them as the link's owner."
-        return {Method.PLUGIN: plugin_answerer(self.pymux, lambda: self._host_on(session), dialled=False)}
+        return {
+            Method.PLUGIN: plugin_answerer(self.pymux, lambda: self._host_on(session), dialled=False),
+            Method.LOG: answer_log,
+        }
 
     def _host_on(self, session: Session) -> str | None:
         "The host the peer link on `session` names, or None when no link is on it."

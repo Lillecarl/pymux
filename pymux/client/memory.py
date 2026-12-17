@@ -70,6 +70,7 @@ class MemoryClient(TerminalClient):
     def __init__(self, connection: MemoryConnection) -> None:
         super().__init__()
         self.connection = connection
+        connection.answers = self.answers
         #: Frames the terminal has not taken yet. The server in this
         #: process skips frames while there are any, and draws what
         #: changed once they are gone. Lillecarl/pyterm#587.

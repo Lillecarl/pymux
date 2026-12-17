@@ -40,7 +40,6 @@ from pyte.mouse import MODIFIERS, MouseAction, MouseBits, MouseButton, MouseInpu
 from pyte.osc import Osc, color_base_of
 from pyte.sequences.kitty_clipboard import b64
 
-from ..connection.log_asks import LogAsks, log_answer
 from ..connection.packet_table import PacketTable
 from ..connection.recording import recordings_directory
 from ..enums import Woke
@@ -129,7 +128,6 @@ class PeerLink:
         "traffic": Keep.DROPPED,
         "_program_status_sent": Keep.DROPPED,
         "host": Keep.DROPPED,
-        "log_asks": Keep.DROPPED,
         "clipboard_asks": Keep.DROPPED,
         "files": Keep.DROPPED,
         # The peer reports its table again on the next link.
@@ -149,8 +147,6 @@ class PeerLink:
         self.connection = connection
         #: The machine of the peer, as its `peer` said; "" from one without `Capability.LOGS`.
         self.host = host
-        #: The `show-log -p` requests that wait for the peer. Lillecarl/pyterm#936.
-        self.log_asks = LogAsks(self.queue)
         self.clipboard_asks = ClipboardAsks(self.queue)
         #: The `pymux receive` requests that wait for the peer's client. Lillecarl/pyterm#949.
         self.files = LinkFiles(self.queue)
@@ -509,7 +505,6 @@ class PeerLink:
         self._queue.clear()
         self._ready.set()
         self._sized({})
-        self.log_asks.gone()
         self.clipboard_asks.gone()
         self.files.gone()
         self.connection.pymux.browsers.link_gone(self)
@@ -546,17 +541,6 @@ class PeerLink:
 
     def _source_of(self, packet: Message) -> MirrorSource | None:
         return self.sources.get(PaneId(int(packet.get(Field.PANE_ID, -1))))
-
-    @_PACKETS.handles(Packet.REPORT_LOG)
-    def _on_report_log(self, packet: Message) -> None:
-        async def answer() -> None:
-            self.queue(await anyio.to_thread.run_sync(log_answer, packet))
-
-        self.connection.spawn(answer())
-
-    @_PACKETS.handles(Packet.LOG)
-    def _on_log(self, packet: Message) -> None:
-        self.log_asks.answered(packet)
 
     @_PACKETS.handles(Packet.CLIPBOARD_ANSWER)
     def _on_clipboard_text(self, packet: Message) -> None:

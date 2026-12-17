@@ -196,6 +196,7 @@ class PosixClient(TerminalClient):
             attachment.start_soon(self._sender.run)
             attachment.start_soon(self._read_keyboard, stdin_fd, attachment.cancel_scope)
             attachment.start_soon(self.carry_sound, stream.session)
+            attachment.start_soon(self.answer_calls, stream.session)
             # Inside raw mode: `start-gui` asks the terminal what it does,
             # and in cooked mode the driver echoes the answers onto the
             # screen the person goes back to. Lillecarl/pyterm#1098.

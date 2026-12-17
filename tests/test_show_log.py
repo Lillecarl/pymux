@@ -8,21 +8,21 @@ from __future__ import annotations
 
 import socket
 
-import anyio
 import pytest
 from fairclock import anyio as fair_anyio
 from libpymux.protocol import Field, Packet
 from prompt_toolkit.data_structures import Size
 from session import once, over_connection
-from test_a_pane_asks_for_a_file import AskedClient
 from test_a_server_mirrors_a_server import (  # noqa: F401 (fixtures)
     shown_here,
     the_probe_does_not_leave_this_machine,
     two_servers,
 )
+from test_the_link_comes_back import attached
 
 from pymux import log
 from pymux.answer import Answer, current_answer
+from pymux.client.terminal import TerminalClient
 from pymux.commands import handle_command
 
 LINES = "the first line\nthe second line\nthe last line\n"
@@ -72,22 +72,22 @@ async def test_each_end_of_a_peer_link_reads_the_other(two_servers):
     assert await printed(owner, "show-log -n 1 -p %s" % (owner_side.host,)) == ["the last line"]
 
 
-async def test_a_client_sends_its_machines_log(tmp_path):
+async def test_a_client_over_ssh_answers_on_its_session(monkeypatch):
+    "The call goes over the pywire session the SSH client dialed. Lillecarl/pyterm#1135."
+    async with attached(monkeypatch) as it:
+        await it.until(lambda: len(it.pymux.connections) == 1, "the attach")
+        (connection,) = it.pymux.connections
+        assert await printed(it.pymux, "show-log -n 1 -t %s" % (connection.name,)) == ["the last line"]
+
+
+async def test_a_client_sends_its_machines_log():
     "The answer comes from the client process's own code, `TerminalClient`."
-    config = tmp_path / "pymux.conf"
-    config.write_text("")
-    far: list[AskedClient] = []
-
-    def hear(packet) -> None:
-        if packet.get(Field.CMD) == Packet.REPORT_LOG:
-            far[0]._process(packet)
-
-    async with anyio.create_task_group() as tasks, over_connection(read_packet=hear) as session:
+    async with over_connection() as session:
         state, _ = await session.attach("far", Size(rows=24, columns=80))
         connection = state.client.connection
-        client = AskedClient(config, send=connection._process)
-        client.tasks = tasks
-        far.append(client)
+        far = connection.pipe_connection._peer
+        assert far is not None
+        far.answers = TerminalClient.answers
 
         got = await session.command("show-log -n 2 -t %s" % (connection.name,))
         await once(
@@ -98,4 +98,3 @@ async def test_a_client_sends_its_machines_log(tmp_path):
         assert [packet[Field.DATA] for packet in got if packet.get(Field.CMD) == Packet.OUT] == [
             "the second line\nthe last line\n"
         ], got
-        tasks.cancel_scope.cancel()

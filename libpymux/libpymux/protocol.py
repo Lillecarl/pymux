@@ -114,7 +114,7 @@ class Capability(StrEnum):
     #: A pane's OSC 7501 records cross whole, as `mirror-program-status`,
     #: whenever they change. Lillecarl/pyterm#930.
     PROGRAM_STATUS = "program-status"
-    #: Either side answers `report-log`, and `peer` names the peer's host
+    #: Either side answers the log call (`pymux.pipes.calls`), and `peer` names the peer's host
     #: under `server`. Lillecarl/pyterm#936.
     LOGS = "logs"
     #: A peer sends the owner the files of a client recording made on
@@ -521,12 +521,6 @@ class Packet(StrEnum):
     # Either side: "every packet I write after this one is in `wire`".
     # `wire.py` holds the format. Lillecarl/pyterm#635.
     WIRE = "wire"
-    # Either side, on an attached client's connection and on a peer link:
-    # "send the last `lines` lines of your machine's pymux log", under
-    # the id `request`. The answer is `log`, with the text under `data`,
-    # or `error`. Lillecarl/pyterm#936.
-    REPORT_LOG = "report-log"
-    LOG = "log"
     # Peer to owner: a piece of one file of a client recording made on
     # one of the owner's sessions, under `name` and `data` (base64),
     # at byte `offset`, with `last` on the final piece of that file.
@@ -688,8 +682,6 @@ class Field(StrEnum):
     #: paths it asks for.
     REQUEST = "request"
     PATHS = "paths"
-    #: In `report-log`: how many lines of the log to send.
-    LINES = "lines"
     PORT = "port"
     PROGRAM = "program"
     PROFILE = "profile"

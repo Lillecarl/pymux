@@ -28,6 +28,8 @@ class Method(StrEnum):
 
     PLUGIN = "pymux.plugin"
     "A plugin's message to the plugin of the same name on a linked server."
+    LOG = "pymux.log"
+    "The last lines of the far machine's pymux log, for `show-log`."
 
 
 encode = msgspec.msgpack.Encoder().encode

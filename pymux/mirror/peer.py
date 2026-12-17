@@ -49,7 +49,7 @@ from ..client.reconnect import link_ended_notice, link_notice, peer_link_may_com
 from ..client.relink import Relink, Restarting, Wait
 from ..client.ssh_requests import added, forward_in, forwards_packet, removed
 from ..commands import CommandException
-from ..connection.log_asks import LogAsks, log_answer
+from ..connection.log_asks import answer_log
 from ..core.forwarding import Direction, Forward, question
 from ..enums import Clipboard, Woke
 from ..graphics.kitty_frames import decoders
@@ -458,7 +458,6 @@ class Peer:
         "running": Keep.DROPPED,
         "relink": Keep.DROPPED,
         "_waiting": Keep.DROPPED,
-        "log_asks": Keep.DROPPED,
         "caller": Keep.DROPPED,
         "relays": Keep.DROPPED,
         "_tasks": Keep.DROPPED,
@@ -516,8 +515,6 @@ class Peer:
         #: and `Peers.of` starts it again.
         self.running = False
         self._waiting = _PaneWaiting(self)
-        #: The `show-log -p` requests that wait for the owner. Lillecarl/pyterm#936.
-        self.log_asks = LogAsks(self.send)
         #: The calls this side makes of the owner, over the current connection.
         self.caller = Caller(None)
         #: The owner's `pymux receive` requests that a client here answers. Lillecarl/pyterm#949.
@@ -953,7 +950,6 @@ class Peer:
             self.connected = False
             self.stream = None
             self._tasks = None
-            self.log_asks.gone()
             self.caller.gone()
             self.relays.gone()
             self.tree.pymux.polkit.owner_gone(self)
@@ -1070,10 +1066,10 @@ class Peer:
 
     def _answers(self) -> dict[str, Handler]:
         "The calls the owner makes of this side."
-        return {Method.PLUGIN: plugin_answerer(self.tree.pymux, lambda: self.address, dialled=True)}
-
-    async def _answer_log(self, packet: Message) -> None:
-        self.send(await anyio.to_thread.run_sync(log_answer, packet))
+        return {
+            Method.PLUGIN: plugin_answerer(self.tree.pymux, lambda: self.address, dialled=True),
+            Method.LOG: answer_log,
+        }
 
     async def _answer_clipboard(self, packet: Message) -> None:
         self.send(await clipboard_answer(self.tree.pymux, packet))
@@ -1120,13 +1116,6 @@ class Peer:
     def _take(self, packet: Message) -> None:
         if packet.get(Field.CMD) == Packet.PING:
             self.send({Field.CMD: Packet.PONG})
-            return
-        if packet.get(Field.CMD) == Packet.REPORT_LOG:
-            if self._tasks is not None:
-                self._tasks.start_soon(self._answer_log, packet)
-            return
-        if packet.get(Field.CMD) == Packet.LOG:
-            self.log_asks.answered(packet)
             return
         if packet.get(Field.CMD) == Packet.CLIPBOARD_ASK:
             if self._tasks is not None:

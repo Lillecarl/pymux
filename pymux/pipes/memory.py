@@ -15,15 +15,21 @@ process, and nothing else.
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import override
+from collections.abc import Callable, Mapping
+from typing import TYPE_CHECKING, override
 
 import anyio
 from libpymux.protocol import Message
 from libpymux.wire import PacketReader
+from pywire.rpc import CallFailed, NoSuchMethod
 
 from .base import BrokenPipeError, PipeConnection
 from .keyed import MemoryKeyed, keyed_in_memory
+
+if TYPE_CHECKING:
+    from pywire.rpc import Handler
+
+    from .calls import Method
 
 __all__ = [
     "MemoryConnection",
@@ -60,6 +66,10 @@ class MemoryConnection(PipeConnection):
         self.bytes_in = 0
         #: Set, and let go, when the peer's terminal took all it held.
         self._emptied: anyio.Event | None = None
+        #: The calls this end answers for its peer (`pipes.calls`).
+        self.answers: Mapping[str, Handler] = {}
+        #: The calls this end waits on, which a close ends.
+        self._calling: set[anyio.CancelScope] = set()
         #: The connections the peer opened beside this one, with their labels.
         self._beside_send, self._beside = anyio.create_memory_object_stream[tuple[str, MemoryConnection | MemoryKeyed]](
             max_buffer_size=float("inf")
@@ -158,6 +168,29 @@ class MemoryConnection(PipeConnection):
         except anyio.EndOfStream, anyio.ClosedResourceError:
             raise BrokenPipeError from None
 
+    @override
+    async def call(self, method: Method, payload: bytes) -> bytes:
+        """
+        The peer's handler, run in this task, as `pywire.rpc` runs it
+        there: what it raises fails the call with `CallFailed`.
+        """
+        if self._closed or self._peer is None or self._peer._closed:
+            raise BrokenPipeError
+        handler = self._peer.answers.get(method)
+        if handler is None:
+            raise NoSuchMethod(method, "no handler for %r" % (method,))
+        with anyio.CancelScope() as calling:
+            self._calling.add(calling)
+            self._peer._calling.add(calling)
+            try:
+                return await handler(payload)
+            except Exception as error:
+                raise CallFailed(method, repr(error)) from error
+            finally:
+                self._calling.discard(calling)
+                self._peer._calling.discard(calling)
+        raise BrokenPipeError
+
     def terminal_took_all(self) -> None:
         "The client on this end has nothing left for its terminal: wake the peer's `writable`."
         if self._peer is not None:
@@ -190,6 +223,8 @@ class MemoryConnection(PipeConnection):
         if self._closed:
             return
         self._closed = True
+        for calling in list(self._calling):
+            calling.cancel()
         self._send.close()
         self._beside_send.close()
         self._wake_writable()

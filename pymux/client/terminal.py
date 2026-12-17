@@ -23,8 +23,8 @@ import socket
 import sys
 import threading
 import time
-from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable, Mapping
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import anyio
 import anyio.lowlevel
@@ -39,6 +39,7 @@ from pyte.modes import PrivateMode
 from pyte.sequences.csi import ask_mode, csi
 from pyte.sequences.kitty_graphics import GRAPHICS_START, Action, Delete, GraphicsCommand, GraphicsKey, Quiet
 from pyte.sequences.kitty_keyboard import ask_flags, pop_flags, push_flags, set_flags
+from pywire.rpc import Calls
 from pywire.session import LossyChannel, SessionLost
 
 from pymux.audio import SOUND_LABEL, SOUND_OUTBOX
@@ -52,9 +53,10 @@ from pymux.style.colors import COLOR_QUERIES, TRUECOLOR_PROBE
 from pymux.utils import nonblocking
 
 from ..connection.client_io import DND_OFF, PASTE_EVENTS_OFF, PIXEL_MOUSE_OFF, REPORTS_OFF
-from ..connection.log_asks import log_answer
+from ..connection.log_asks import answer_log
 from ..connection.packet_table import PacketTable
 from ..pipes import base as pipes
+from ..pipes.calls import Method
 from ..pipes.lossy import LossyPipe
 from .base import Client
 from .browsers import Browsers
@@ -68,6 +70,7 @@ from .uploads import (
 
 if TYPE_CHECKING:
     from prompt_toolkit.output import ColorDepth
+    from pywire.rpc import Handler
     from pywire.session import Session
 
     from pymux.graphics.kitty_frames import Rect
@@ -736,6 +739,15 @@ class TerminalClient(Client):
         if self.audio is not None:
             self.audio.heard(packet)
 
+    #: The calls the server makes of this client: `show-log -t` reads
+    #: this machine's log, which the server cannot. Lillecarl/pyterm#936.
+    answers: ClassVar[Mapping[str, Handler]] = {Method.LOG: answer_log}
+
+    async def answer_calls(self, session: Session) -> None:
+        "Answer the server's calls on `session` until the attachment ends."
+        async with Calls.running(session, self.answers):
+            await anyio.sleep_forever()
+
     async def carry_sound(self, session: Session) -> None:
         """
         Take each sound channel the server opens on `session`, and close
@@ -832,12 +844,6 @@ class TerminalClient(Client):
     @_PACKETS.handles(Packet.LIST_FILES)
     def _on_list_files(self, packet: Message) -> None:
         self.sending_files.listing_asked(packet)
-
-    @_PACKETS.handles(Packet.REPORT_LOG)
-    def _on_report_log(self, packet: Message) -> None:
-        # `show-log -t` on the server: this machine's log, which the
-        # server cannot read. Lillecarl/pyterm#936.
-        self.sending_files.off_the_loop(lambda: log_answer(packet), self.send_packet)
 
     @_PACKETS.handles(Packet.KITTY_TRANSFER)
     def _on_kitty_transfer(self, packet: Message) -> None:

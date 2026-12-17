@@ -683,6 +683,7 @@ class SshClient(TerminalClient):
             tasks.start_soon(self._while_the_link_holds, self._watch_size)
             tasks.start_soon(self._while_the_link_holds, reap_forwards, self)
             tasks.start_soon(self.carry_sound, stream.session)
+            tasks.start_soon(self.answer_calls, stream.session)
 
             try:
                 # Inside the try, because the link can go between the
