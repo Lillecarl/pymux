@@ -195,6 +195,7 @@ class PosixClient(TerminalClient):
             self._sender.open(stream)
             attachment.start_soon(self._sender.run)
             attachment.start_soon(self._read_keyboard, stdin_fd, attachment.cancel_scope)
+            attachment.start_soon(self.carry_sound, stream.session)
             # Inside raw mode: `start-gui` asks the terminal what it does,
             # and in cooked mode the driver echoes the answers onto the
             # screen the person goes back to. Lillecarl/pyterm#1098.
@@ -357,6 +358,8 @@ class PosixClient(TerminalClient):
             if loop is not None:
                 with contextlib.suppress(RuntimeError):
                     loop.call_soon_threadsafe(self.send_packet, data)
+            return
+        if self._sent_as_sound(data):
             return
         if self._sender.stream is not None:
             self._sender.send(self._encode(data))

@@ -431,6 +431,8 @@ class SshClient(TerminalClient):
     @override
     def send_packet(self, data: Message) -> None:
         "Send to the server. A link that went raises `BrokenPipeError`, which the tasks of an attachment read."
+        if self._sent_as_sound(data):
+            return
         if self._sender.stream is None:
             raise BrokenPipeError("This client is not connected.")
         if not self._sender.send(self._encode(data)):
@@ -680,6 +682,7 @@ class SshClient(TerminalClient):
             tasks.start_soon(self._while_the_link_holds, self._watch_signal)
             tasks.start_soon(self._while_the_link_holds, self._watch_size)
             tasks.start_soon(self._while_the_link_holds, reap_forwards, self)
+            tasks.start_soon(self.carry_sound, stream.session)
 
             try:
                 # Inside the try, because the link can go between the

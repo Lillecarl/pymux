@@ -396,9 +396,10 @@ class ClientRole:
         logger.debug("Drawing 1 of the clients: it asked for a full repaint")
         app.invalidate()
 
-    @_PACKETS.handles(Packet.SOUND, Packet.ECHO, Packet.MICROPHONE, Packet.BEHIND)
+    @_PACKETS.handles(Packet.MICROPHONE, Packet.BEHIND)
     def _on_sound(self, packet: Message) -> None:
-        # Sound from a client that plays it. Lillecarl/pyterm#659.
+        # What a client that plays sound says of it. The sound and the
+        # echoes come on the lossy channel (`AudioLink`). Lillecarl/pyterm#659.
         if self.audio is not None:
             self.audio.heard(packet)
 
@@ -511,9 +512,8 @@ class ClientRole:
 
     async def carry_audio(self) -> None:
         """
-        Carry this client's sound, until the connection goes. Only in
-        msgpack, which carries bytes. `AudioLink` says why on this
-        connection and not one of its own. Lillecarl/pyterm#659.
+        Carry this client's sound, until the connection goes. A route
+        with no lossy channel carries none. Lillecarl/pyterm#659.
         """
         link = AudioLink(self)
         self.audio = link

@@ -39,7 +39,9 @@ from pyte.modes import PrivateMode
 from pyte.sequences.csi import ask_mode, csi
 from pyte.sequences.kitty_graphics import GRAPHICS_START, Action, Delete, GraphicsCommand, GraphicsKey, Quiet
 from pyte.sequences.kitty_keyboard import ask_flags, pop_flags, push_flags, set_flags
+from pywire.session import LossyChannel, SessionLost
 
+from pymux.audio import SOUND_LABEL, SOUND_OUTBOX
 from pymux.config import client_options_in, find_configs
 from pymux.files import ArrivingFiles, Whole
 from pymux.graphics.graphics import CELL_SIZE_QUERY, RESTORE_CURSOR, SAVE_CURSOR, VERSION_QUERY
@@ -52,6 +54,8 @@ from pymux.utils import nonblocking
 from ..connection.client_io import DND_OFF, PASTE_EVENTS_OFF, PIXEL_MOUSE_OFF, REPORTS_OFF
 from ..connection.log_asks import log_answer
 from ..connection.packet_table import PacketTable
+from ..pipes import base as pipes
+from ..pipes.lossy import LossyPipe
 from .base import Client
 from .browsers import Browsers
 from .clipboard_image import clipboard_image, clipboard_image_now, pastes_an_image
@@ -64,6 +68,7 @@ from .uploads import (
 
 if TYPE_CHECKING:
     from prompt_toolkit.output import ColorDepth
+    from pywire.session import Session
 
     from pymux.graphics.kitty_frames import Rect
 
@@ -264,6 +269,9 @@ class TerminalClient(Client):
     #: The sound of the server, where this machine can play it. A
     #: subclass that carries it sets it. Lillecarl/pyterm#659.
     audio: AudioClient | None = None
+    #: The lossy channel the server carries sound and echoes on, while
+    #: one is open (`carry_sound`). Lillecarl/pyterm#1135.
+    sound: LossyPipe | None = None
 
     #: Every real client answers the server's ping. The server drops a
     #: client that stops answering, and only one that said it answers,
@@ -723,17 +731,59 @@ class TerminalClient(Client):
         # An older server says no reason.
         self.restart_why = str(packet.get(Field.MESSAGE) or RESTARTING)
 
-    @_PACKETS.handles(Packet.ECHO)
-    def _on_echo(self, packet: Message) -> None:
-        # The server measures the round trip that sizes the sound
-        # buffers: the answer goes at once, before anything else.
-        # Lillecarl/pyterm#659.
-        self.send_packet({Field.CMD: Packet.ECHO, Field.TIME: packet.get(Field.TIME)})
-
-    @_PACKETS.handles(Packet.SOUND, Packet.AUDIO, Packet.LATENCY, Packet.MICROPHONE)
+    @_PACKETS.handles(Packet.AUDIO, Packet.LATENCY, Packet.MICROPHONE)
     def _on_sound(self, packet: Message) -> None:
         if self.audio is not None:
             self.audio.heard(packet)
+
+    async def carry_sound(self, session: Session) -> None:
+        """
+        Take each sound channel the server opens on `session`, and close
+        any other channel, until the attachment ends. The newest one
+        carries what this side sends.
+        """
+        async with anyio.create_task_group() as tasks:
+            while True:
+                try:
+                    channel = await session.accept()
+                except anyio.EndOfStream, SessionLost:
+                    return
+                if channel.label == SOUND_LABEL and isinstance(channel, LossyChannel) and self.audio is not None:
+                    channel.hold(SOUND_OUTBOX)
+                    tasks.start_soon(self._read_sound, LossyPipe(channel))
+                else:
+                    channel.close()
+
+    async def _read_sound(self, pipe: LossyPipe) -> None:
+        self.sound = pipe
+        try:
+            while True:
+                packet = await pipe.receive()
+                if packet.get(Field.CMD) == Packet.ECHO:
+                    # The server measures the round trip that sizes the
+                    # sound buffers: the answer goes at once.
+                    pipe.send({Field.CMD: Packet.ECHO, Field.TIME: packet.get(Field.TIME)})
+                elif self.audio is not None:
+                    self.audio.heard(packet)
+        except pipes.BrokenPipeError:
+            pass
+        finally:
+            if self.sound is pipe:
+                self.sound = None
+            pipe.close()
+
+    def _sent_as_sound(self, packet: Message) -> bool:
+        """
+        Whether `packet` is the microphone's sound, which goes on the sound
+        channel or nowhere. Call it on the loop's thread.
+        """
+        if packet.get(Field.CMD) != Packet.SOUND:
+            return False
+        pipe = self.sound
+        if pipe is not None:
+            with contextlib.suppress(pipes.BrokenPipeError):
+                pipe.send(packet)
+        return True
 
     @_PACKETS.handles(Packet.PING)
     def _on_ping(self, packet: Message) -> None:

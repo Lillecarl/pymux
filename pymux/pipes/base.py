@@ -10,6 +10,7 @@ from libpymux.protocol import Message
 
 if TYPE_CHECKING:
     from .keyed import KeyedPipe
+    from .lossy import LossyPipe
 
 __all__ = [
     "BrokenPipeError",
@@ -141,6 +142,10 @@ class PipeConnection(ABC):
 
     async def open_keyed_beside(self, label: str) -> KeyedPipe:
         "A keyed pipe to the same peer (`pipes.keyed`). BrokenPipeError as `open_beside`."
+        raise BrokenPipeError
+
+    async def open_lossy_beside(self, label: str, outbox: int) -> LossyPipe:
+        "A lossy pipe to the same peer that holds `outbox` bytes (`pipes.lossy`). BrokenPipeError as `open_beside`."
         raise BrokenPipeError
 
 

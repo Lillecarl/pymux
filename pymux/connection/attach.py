@@ -146,9 +146,9 @@ def start_gui(connection: ServerConnection, packet: Message) -> None:
     # through it. Lillecarl/pyterm#273.
     take_environment_from(connection.pymux, client.state)
 
-    # Sound, on this connection, for a client that plays it.
-    # Lillecarl/pyterm#659.
-    if packet.get(Field.AUDIO) and connection.encode is encode_msgpack and client.audio is None:
+    # Sound, beside this connection, for a client that plays it.
+    # Lillecarl/pyterm#659, Lillecarl/pyterm#1135.
+    if packet.get(Field.AUDIO) and client.audio is None:
         connection.spawn(client.carry_audio())
 
     if connection.answers_ping:

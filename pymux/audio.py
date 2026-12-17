@@ -39,7 +39,7 @@ import tempfile
 from collections import deque
 from importlib import resources
 from subprocess import DEVNULL, PIPE
-from typing import IO, TYPE_CHECKING, Any
+from typing import IO, TYPE_CHECKING, Any, Final
 
 import anyio
 import anyio.abc
@@ -58,6 +58,7 @@ from pymux.jitter import (
     samples_per_frame,
     stats_every,
 )
+from pymux.pipes.base import BrokenPipeError
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -66,6 +67,7 @@ if TYPE_CHECKING:
 
     from pymux.connection.client import ClientRole
     from pymux.core.main import Pymux
+    from pymux.pipes.lossy import LossyPipe
 
 try:
     import opuslib
@@ -87,9 +89,15 @@ MAX_FRAME = samples_per_frame(60)
 SPEAKER_CHANNELS = 2
 MICROPHONE_CHANNELS = 1
 
-#: The `sound` packets a slow link may hold before the oldest go.
-#: Sound that comes too late is worth less than the next sound.
-SEND_QUEUE = 25
+#: The lossy channel that carries `sound` and `echo` packets both ways,
+#: which the server opens beside each client's connection.
+SOUND_LABEL: Final = "pymux-sound"
+
+#: The bytes of sound a slow link may hold, each way, before the oldest
+#: go: 250 ms of 10 ms frames at the default 128 kbps, with each
+#: packet's own 40 bytes. Sound that comes too late is worth less than
+#: the next sound.
+SOUND_OUTBOX: Final = 25 * (160 + 40)
 
 #: What a person reads when a program on the server starts or stops
 #: hearing their microphone.
@@ -324,24 +332,26 @@ def pw_cat(
 
 class AudioLink:
     """
-    One attached client's sound, on the connection it attached on.
+    One attached client's sound.
 
-    **One connection, and an urgent lane on it.** Sound and echoes are
-    written ahead of anything that waits for the connection, a window
-    pane's frame parts included, so they wait only for the part already
-    going out. The client asked for no second connection.
+    **Sound and echoes go on a lossy channel of their own** (`SOUND_LABEL`),
+    so they wait for nothing on the client's connection, a window pane's
+    frame included, and a slow link lets the oldest sound go. What must
+    arrive goes on the connection: the client's options, its buffer, and
+    whether its microphone is open. Lillecarl/pyterm#1135.
 
     **The server measures the round trip.** It sends an echo, the client
     answers the moment it reads it, and the server sizes both buffers
     from what came back: its own for the microphone, and the client's
-    speaker, which it is told.
+    speaker, which it is told. An echo waits behind the sound already
+    queued, so the round trip holds that wait too.
     """
 
     def __init__(self, client: ClientRole) -> None:
         self.client = client
         self.client_id = client.client_id
-        self._queue: deque[Message] = deque(maxlen=SEND_QUEUE)
-        self._ready = anyio.Event()
+        #: The lossy channel, from `run` until the link ends.
+        self._pipe: LossyPipe | None = None
         #: The client's `audio-frame`: the frames both ways are this long.
         self.frame_ms: float = DEFAULT_FRAME_MS
         #: Whether the frame is the client's `auto`, which this link raises
@@ -366,28 +376,41 @@ class AudioLink:
         self.silent = False
 
     def send(self, packet: Message) -> None:
-        "Queue a packet. A full queue lets the oldest go."
-        if len(self._queue) == self._queue.maxlen:
-            self.late += 1
+        "Send a packet that must arrive, on the client's connection."
+        self.client.connection.send_packet(packet)
+
+    def send_sound(self, packet: Message) -> None:
+        "Send a packet on the lossy channel. Sound the channel lets go for want of room is late."
+        pipe = self._pipe
+        if pipe is None:
+            return
+        dropped = pipe.dropped
+        try:
+            pipe.send(packet)
+        except BrokenPipeError:
+            return
+        if pipe.dropped > dropped:
+            self.late += pipe.dropped - dropped
             self._trouble.append(anyio.current_time())
-        self._queue.append(packet)
-        self._ready.set()
         if packet.get(Field.CMD) == Packet.SOUND:
             self.sent += 1
 
     async def run(self) -> None:
-        "Write what is queued, and measure the round trip, until the connection goes."
-        async with anyio.create_task_group() as tasks:
-            tasks.start_soon(self._echo)
-            tasks.start_soon(self._adapt)
-            every = stats_every()
-            if every is not None:
-                tasks.start_soon(self._stats, every)
-            while True:
-                await self._ready.wait()
-                self._ready = anyio.Event()
-                while self._queue:
-                    await self.client.connection._write_urgent(self._queue.popleft())
+        "Carry the sound, and measure the round trip, until the connection goes."
+        pipe = await self.client.connection.pipe_connection.open_lossy_beside(SOUND_LABEL, SOUND_OUTBOX)
+        self._pipe = pipe
+        try:
+            async with anyio.create_task_group() as tasks:
+                tasks.start_soon(self._echo)
+                tasks.start_soon(self._adapt)
+                every = stats_every()
+                if every is not None:
+                    tasks.start_soon(self._stats, every)
+                while True:
+                    self.heard(await pipe.receive())
+        finally:
+            self._pipe = None
+            pipe.close()
 
     async def _stats(self, every: float) -> None:
         while True:
@@ -418,9 +441,7 @@ class AudioLink:
             await anyio.sleep(ECHO_EVERY)
 
     def _ask(self) -> None:
-        # Ahead of queued sound: it measures the link, and the queue is ours.
-        self._queue.appendleft({Field.CMD: Packet.ECHO, Field.TIME: anyio.current_time()})
-        self._ready.set()
+        self.send_sound({Field.CMD: Packet.ECHO, Field.TIME: anyio.current_time()})
 
     def retarget(self, multiplier: float | None = None) -> None:
         "Size both buffers from the round trips, and tell the client its own."
@@ -826,7 +847,7 @@ class AudioServer:
                     if link is not None:
                         if bitrate != link.speaker_bitrate:
                             bitrate = encoder.bitrate = link.speaker_bitrate
-                        link.send(
+                        link.send_sound(
                             {
                                 Field.CMD: Packet.SOUND,
                                 Field.DATA: encoder.encode(pcm, samples),

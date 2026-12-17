@@ -19,6 +19,7 @@ from pywire.session import SessionLost
 
 from .base import BrokenPipeError, PipeConnection, Turns
 from .keyed import ChannelKeyed
+from .lossy import LossyPipe
 
 if TYPE_CHECKING:
     from pywire.session import Channel
@@ -111,6 +112,16 @@ class ChannelConnection(PipeConnection):
             raise BrokenPipeError
         try:
             return ChannelKeyed(await self.channel.session.open_keyed(label))
+        except _GONE:
+            raise BrokenPipeError from None
+
+    @override
+    async def open_lossy_beside(self, label: str, outbox: int) -> LossyPipe:
+        "A lossy channel of the same session: the peer takes it from the session's `accept`."
+        if self._closed:
+            raise BrokenPipeError
+        try:
+            return LossyPipe(await self.channel.session.open_lossy(label, outbox))
         except _GONE:
             raise BrokenPipeError from None
 
