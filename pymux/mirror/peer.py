@@ -61,7 +61,7 @@ from ..pipes.channel import ChannelConnection
 from ..pipes.keyed import ChannelKeyed, KeyedPipe
 from ..wayland.browsers import BrowserRefused
 from ..wayland.window_pane import WindowWidget
-from .clipboard_asks import clipboard_answer
+from .clipboard_asks import clipboard_answerer
 from .copying import place_of
 from .dial import PeerStream, abort, dial, dial_beside, ssh_connection_of
 from .files import Relays
@@ -1069,10 +1069,8 @@ class Peer:
         return {
             Method.PLUGIN: plugin_answerer(self.tree.pymux, lambda: self.address, dialled=True),
             Method.LOG: answer_log,
+            Method.CLIPBOARD: clipboard_answerer(self.tree.pymux),
         }
-
-    async def _answer_clipboard(self, packet: Message) -> None:
-        self.send(await clipboard_answer(self.tree.pymux, packet))
 
     def _refusal(self, packet: Message) -> str | None:
         """
@@ -1116,10 +1114,6 @@ class Peer:
     def _take(self, packet: Message) -> None:
         if packet.get(Field.CMD) == Packet.PING:
             self.send({Field.CMD: Packet.PONG})
-            return
-        if packet.get(Field.CMD) == Packet.CLIPBOARD_ASK:
-            if self._tasks is not None:
-                self._tasks.start_soon(self._answer_clipboard, packet)
             return
         if packet.get(Field.CMD) == Packet.POLKIT_ASK:
             self.tree.pymux.polkit.remote_asked(self, packet)

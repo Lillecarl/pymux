@@ -63,6 +63,7 @@ from pymux.enums import Clipboard, WindowScroll, Woke
 from pymux.graphics.window_frames import FrameRects, VideoFrame, WindowView
 from pymux.ids import PaneId
 from pymux.jobs.pipes import JobPipes, wait_for
+from pymux.mirror.clipboard_asks import ask_clipboard
 from pymux.mirror.program import RemoteProgram
 from pymux.options.tables import CompositorRow, WindowPaneRow, WindowProgramRow
 from pymux.wayland.wayland_scale import DEFAULT_WAYLAND_SCALE, resolve_scale
@@ -1396,7 +1397,9 @@ class WaylandServer:
         link = max(links, key=lambda link: link.last_used, default=None)
         if link is not None and (client is None or link.last_used > client.last_used):
             # The peer waits on its terminal at most this long; the link adds its own trip.
-            return await link.clipboard_asks.ask(OSC52_LETTER[target], CLIPBOARD_ASK_SECONDS + CLIPBOARD_READ_SECONDS)
+            return await ask_clipboard(
+                link.connection.pipe_connection, OSC52_LETTER[target], CLIPBOARD_ASK_SECONDS + CLIPBOARD_READ_SECONDS
+            )
         if client is None:
             return None
         return await client.client.clipboard.read(OSC52_LETTER[target])

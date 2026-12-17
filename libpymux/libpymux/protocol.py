@@ -137,9 +137,9 @@ class Capability(StrEnum):
     #: A plugin asks the plugin of the same name at the other end of the
     #: link, as a call (`pymux.pipes.calls`). Lillecarl/pyterm#988.
     PLUGIN_MESSAGES = "plugin-messages"
-    #: The owner asks a peer for its person's clipboard (`clipboard-ask`),
-    #: when a program in a pane pastes through the compositor, and the
-    #: peer answers with the text or nothing (`clipboard-answer`).
+    #: The owner asks a peer for its person's clipboard, as a call
+    #: (`pymux.pipes.calls`), when a program in a pane pastes through the
+    #: compositor; the peer answers with the text or nothing.
     #: Lillecarl/pyterm#992.
     CLIPBOARD_READS = "clipboard-reads"
     #: The owner asks a peer for a browser a program on the owner drives
@@ -543,11 +543,6 @@ class Packet(StrEnum):
     MIRROR_LIST_FILES = "mirror-list-files"
     PEER_UPLOAD = "peer-upload"
     PEER_FILES_LISTED = "peer-files-listed"
-    # Owner to peer: read your person's selection `data` (OSC 52's letter)
-    # under `request`. The answer is `clipboard-answer`, with the text as
-    # `data`, or no `data`. Lillecarl/pyterm#992.
-    CLIPBOARD_ASK = "clipboard-ask"
-    CLIPBOARD_ANSWER = "clipboard-answer"
     # Owner to peer: a polkit request under `request`, whole, each time
     # it changes; `polkit-done` when it ends. Peer to owner: what the
     # person did, `reply` with the answer as `data`; and `polkit-answerers`,

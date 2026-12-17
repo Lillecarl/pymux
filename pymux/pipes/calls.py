@@ -30,6 +30,8 @@ class Method(StrEnum):
     "A plugin's message to the plugin of the same name on a linked server."
     LOG = "pymux.log"
     "The last lines of the far machine's pymux log, for `show-log`."
+    CLIPBOARD = "pymux.clipboard"
+    "The owner of a pane asks the peer for its person's clipboard."
 
 
 encode = msgspec.msgpack.Encoder().encode

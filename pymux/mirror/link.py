@@ -51,7 +51,6 @@ from ..style.style import DEFAULT_THEME
 from ..terminals import PeerTerminal
 from ..wayland.wayland import CompositorChild
 from ..wayland.window_pane import WindowWidget
-from .clipboard_asks import ClipboardAsks
 from .copying import place_of
 from .files import LinkFiles
 from .source import MirrorSource
@@ -128,7 +127,6 @@ class PeerLink:
         "traffic": Keep.DROPPED,
         "_program_status_sent": Keep.DROPPED,
         "host": Keep.DROPPED,
-        "clipboard_asks": Keep.DROPPED,
         "files": Keep.DROPPED,
         # The peer reports its table again on the next link.
         "forwards": Keep.DROPPED,
@@ -147,7 +145,6 @@ class PeerLink:
         self.connection = connection
         #: The machine of the peer, as its `peer` said; "" from one without `Capability.LOGS`.
         self.host = host
-        self.clipboard_asks = ClipboardAsks(self.queue)
         #: The `pymux receive` requests that wait for the peer's client. Lillecarl/pyterm#949.
         self.files = LinkFiles(self.queue)
         #: What the peer forwards for this server, as it last reported
@@ -505,7 +502,6 @@ class PeerLink:
         self._queue.clear()
         self._ready.set()
         self._sized({})
-        self.clipboard_asks.gone()
         self.files.gone()
         self.connection.pymux.browsers.link_gone(self)
         self.connection.pymux.drag_and_drop.link_gone(self)
@@ -541,10 +537,6 @@ class PeerLink:
 
     def _source_of(self, packet: Message) -> MirrorSource | None:
         return self.sources.get(PaneId(int(packet.get(Field.PANE_ID, -1))))
-
-    @_PACKETS.handles(Packet.CLIPBOARD_ANSWER)
-    def _on_clipboard_text(self, packet: Message) -> None:
-        self.clipboard_asks.answered(packet)
 
     @_PACKETS.handles(Packet.PEER_UPLOAD)
     def _on_upload(self, packet: Message) -> None:
