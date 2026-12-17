@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 import anyio
 import anyio.abc
-from libpymux.dialing import LOCAL_LINGER, ChannelStream, hosted, unix_opener
+from libpymux.dialing import LABEL, LOCAL_LINGER, ChannelStream, hosted, unix_opener
 from pywire.session import SessionLost, Settings
 
 from ..client.defaults import is_ssh_url
@@ -97,12 +97,12 @@ async def dial(
     return PeerStream(stream, connection)
 
 
-async def dial_beside(stream: PeerStream) -> ChannelStream:
+async def dial_beside(stream: PeerStream, label: str = LABEL) -> ChannelStream:
     """
     One more stream to the server `stream` reached: another channel of its
     session, so a command a peer forwards costs no new connection.
     """
-    return await stream.stream.beside()
+    return await stream.stream.beside(label)
 
 
 def ssh_connection_of(stream: PeerStream) -> SSHClientConnection | None:

@@ -28,6 +28,7 @@ from ..connection.log_asks import answer_log
 from ..connection.server import ServerConnection
 from ..log import logger
 from ..mirror.plugin_messages import plugin_answerer
+from ..mirror.tunnel import TUNNEL_LABEL, serve_tunnel
 from ..pipes import bind_and_listen_on_socket
 from ..pipes.calls import Caller, Method
 from ..pipes.channel import ChannelConnection
@@ -158,13 +159,17 @@ class Serving:
 
     async def _accept_channels(self, session: Session, handed_over: bool = False) -> None:
         """
-        Each channel labelled `LABEL` is one client; anything else is no
-        client of ours. The session's calls are answered meanwhile.
+        Each channel labelled `LABEL` is one client, and each labelled
+        `TUNNEL_LABEL` one tunnel; anything else is no channel of ours.
+        The session's calls are answered meanwhile.
         """
         with suppress(SessionLost, anyio.EndOfStream):
             async with Calls.running(session, self._answers(session)) as calls:
                 while True:
                     channel = await session.accept()
+                    if channel.label == TUNNEL_LABEL and type(channel) is Channel and self.pymux.tasks is not None:
+                        self.pymux.tasks.start_soon(serve_tunnel, self.pymux, channel)
+                        continue
                     if channel.label != LABEL or type(channel) is not Channel:
                         channel.close()
                         continue

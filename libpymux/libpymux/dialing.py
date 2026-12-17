@@ -89,10 +89,10 @@ class ChannelStream(anyio.abc.ByteStream):
             if self._hosted_ended is not None:
                 await self._hosted_ended.wait()
 
-    async def beside(self) -> ChannelStream:
-        "One more connection on the same session: no new socket, and over SSH no new handshake."
+    async def beside(self, label: str = LABEL) -> ChannelStream:
+        "One more channel labelled `label` on the same session: no new socket, and over SSH no new handshake."
         try:
-            channel = await self.session.open(LABEL)
+            channel = await self.session.open(label)
         except SessionLost as lost:
             raise anyio.BrokenResourceError from lost
         return ChannelStream(channel, self.session, owns_session=False)
