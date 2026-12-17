@@ -143,6 +143,18 @@ class Serving:
         "What `hand_over` would give now, changing nothing: for the new build's check to read."
         return None if self.sessions is None else self.sessions.freeze()
 
+    async def announce_handover(self) -> None:
+        """
+        Ask each client and peer to wait for the next build past its
+        linger (`SessionServer.announce_handover`), for at most
+        `DELIVER_SECONDS`. A new build can take long to start, on a cold
+        store or a loaded machine. Lillecarl/pyterm#1140.
+        """
+        if self.sessions is None:
+            return
+        with anyio.move_on_after(DELIVER_SECONDS):
+            await self.sessions.announce_handover()
+
     def hand_over(self) -> bytes | None:
         """
         End every session here, and say what the next server needs to

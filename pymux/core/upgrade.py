@@ -184,6 +184,7 @@ async def upgrade(pymux: Pymux, command: list[str], close_windows: bool = False)
             # The sessions go on in the new build, but what the clients had
             # not read yet would be resent there on connections that end:
             # the notices and the answer.
+            await pymux.serving.announce_handover()
             await pymux.serving.deliver()
         step("caller answered")
         # The last thing before the exec, with no `await` between: a

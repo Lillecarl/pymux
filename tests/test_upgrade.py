@@ -28,6 +28,7 @@ from libpymux.dialing import LOCAL_LINGER, ChannelStream, dialing_unix
 from libpymux.protocol import Field, Framer, Packet
 from libpymux.sockets import socket_directory
 from libpymux.wire import encode_json
+from pywire.session import Settings
 from test_jobs_over_the_socket import CLI_TIMEOUT, _wait_for_server, cli
 from test_ssh_client import create_ssh_server
 
@@ -596,12 +597,13 @@ exec %(python)s -m pymux "$@"
 """
 
 
-@pytest.mark.parametrize("seconds", [2.0, LOCAL_LINGER + 3.0])
+@pytest.mark.parametrize("seconds", [2.0, LOCAL_LINGER + 3.0, Settings().hello_timeout + 3.0])
 async def test_a_held_session_outlasts_a_slow_new_build(server, tmp_path, seconds):
     """
     The old carrier ends at the exec, which a client reads as the time to
     draw its notice. The session waits out a new build slower than the
-    dialer's linger. Lillecarl/pyterm#1135.
+    dialer's linger, and slower than a redial's wait for the Hello: the
+    server announced the handover. Lillecarl/pyterm#1135, Lillecarl/pyterm#1140.
     """
     command = _new_build(tmp_path, SLOW_TO_RESUME, seconds=seconds)
     with fair_anyio.fail_after(CLI_TIMEOUT + seconds, pids_naming(str(server.parent))):
