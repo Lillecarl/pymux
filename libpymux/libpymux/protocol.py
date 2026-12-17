@@ -135,8 +135,7 @@ class Capability(StrEnum):
     #: socket has no connection to forward through. Lillecarl/pyterm#976.
     FORWARDS = "forwards"
     #: A plugin asks the plugin of the same name at the other end of the
-    #: link, as `plugin-ask`, and the answer comes back as
-    #: `plugin-answer`. Lillecarl/pyterm#988.
+    #: link, as a call (`pymux.pipes.calls`). Lillecarl/pyterm#988.
     PLUGIN_MESSAGES = "plugin-messages"
     #: The owner asks a peer for its person's clipboard (`clipboard-ask`),
     #: when a program in a pane pastes through the compositor, and the
@@ -550,12 +549,6 @@ class Packet(StrEnum):
     MIRROR_LIST_FILES = "mirror-list-files"
     PEER_UPLOAD = "peer-upload"
     PEER_FILES_LISTED = "peer-files-listed"
-    # Either side of a peer link: one plugin's message for the plugin of
-    # the same `name` at the other end, under `request` and `data`. The
-    # answer is `plugin-answer`, with `data` or `error`. pymux never reads
-    # `data`. Lillecarl/pyterm#988.
-    PLUGIN_ASK = "plugin-ask"
-    PLUGIN_ANSWER = "plugin-answer"
     # Owner to peer: read your person's selection `data` (OSC 52's letter)
     # under `request`. The answer is `clipboard-answer`, with the text as
     # `data`, or no `data`. Lillecarl/pyterm#992.

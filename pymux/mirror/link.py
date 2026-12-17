@@ -55,7 +55,6 @@ from ..wayland.window_pane import WindowWidget
 from .clipboard_asks import ClipboardAsks
 from .copying import place_of
 from .files import LinkFiles
-from .plugin_messages import PluginAsks, plugin_answer
 from .source import MirrorSource
 from .traffic import Side, Traffic
 from .tree import SIZES_KEY, TERMINAL_KEY, TREE_KEY, TREE_LABEL, Tree, status_key, tree_of
@@ -131,7 +130,6 @@ class PeerLink:
         "_program_status_sent": Keep.DROPPED,
         "host": Keep.DROPPED,
         "log_asks": Keep.DROPPED,
-        "plugin_asks": Keep.DROPPED,
         "clipboard_asks": Keep.DROPPED,
         "files": Keep.DROPPED,
         # The peer reports its table again on the next link.
@@ -153,8 +151,6 @@ class PeerLink:
         self.host = host
         #: The `show-log -p` requests that wait for the peer. Lillecarl/pyterm#936.
         self.log_asks = LogAsks(self.queue)
-        #: The plugin messages that wait for the peer. Lillecarl/pyterm#988.
-        self.plugin_asks = PluginAsks(self.queue)
         self.clipboard_asks = ClipboardAsks(self.queue)
         #: The `pymux receive` requests that wait for the peer's client. Lillecarl/pyterm#949.
         self.files = LinkFiles(self.queue)
@@ -514,7 +510,6 @@ class PeerLink:
         self._ready.set()
         self._sized({})
         self.log_asks.gone()
-        self.plugin_asks.gone()
         self.clipboard_asks.gone()
         self.files.gone()
         self.connection.pymux.browsers.link_gone(self)
@@ -562,17 +557,6 @@ class PeerLink:
     @_PACKETS.handles(Packet.LOG)
     def _on_log(self, packet: Message) -> None:
         self.log_asks.answered(packet)
-
-    @_PACKETS.handles(Packet.PLUGIN_ASK)
-    def _on_plugin_ask(self, packet: Message) -> None:
-        async def reply() -> None:
-            self.queue(await plugin_answer(self.connection.pymux, packet, self.host, dialled=False))
-
-        self.connection.spawn(reply())
-
-    @_PACKETS.handles(Packet.PLUGIN_ANSWER)
-    def _on_plugin_answer(self, packet: Message) -> None:
-        self.plugin_asks.answered(packet)
 
     @_PACKETS.handles(Packet.CLIPBOARD_ANSWER)
     def _on_clipboard_text(self, packet: Message) -> None:

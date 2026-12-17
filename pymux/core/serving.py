@@ -19,18 +19,22 @@ from typing import TYPE_CHECKING
 
 import anyio
 from libpymux.dialing import LABEL
+from pywire.rpc import Calls
 from pywire.session import AnyChannel, Channel, Session, SessionLost, SessionServer
 
 from .. import introspect
 from ..client.memory import MemoryClient
 from ..connection.server import ServerConnection
 from ..log import logger
+from ..mirror.plugin_messages import plugin_answerer
 from ..pipes import bind_and_listen_on_socket
+from ..pipes.calls import Caller, Method
 from ..pipes.channel import ChannelConnection
 from ..pipes.memory import connect_in_memory
 
 if TYPE_CHECKING:
     from prompt_toolkit.output import ColorDepth
+    from pywire.rpc import Handler
 
     from ..pipes.base import PipeConnection
     from ..pipes.posix import PosixSocketListener
@@ -152,17 +156,33 @@ class Serving:
         self.serve_listener(handover)
 
     async def _accept_channels(self, session: Session, handed_over: bool = False) -> None:
-        "Each channel labelled `LABEL` is one client; anything else is no client of ours."
+        """
+        Each channel labelled `LABEL` is one client; anything else is no
+        client of ours. The session's calls are answered meanwhile.
+        """
         with suppress(SessionLost, anyio.EndOfStream):
-            while True:
-                channel = await session.accept()
-                if channel.label != LABEL or type(channel) is not Channel:
-                    channel.close()
-                    continue
-                if handed_over:
-                    logger.info("A client connects again on its session %s from the server before.", session.ident)
-                    handed_over = False
-                self.accept_connection(ChannelConnection(channel))
+            async with Calls.running(session, self._answers(session)) as calls:
+                while True:
+                    channel = await session.accept()
+                    if channel.label != LABEL or type(channel) is not Channel:
+                        channel.close()
+                        continue
+                    if handed_over:
+                        logger.info("A client connects again on its session %s from the server before.", session.ident)
+                        handed_over = False
+                    self.accept_connection(ChannelConnection(channel, Caller(calls)))
+
+    def _answers(self, session: Session) -> dict[str, Handler]:
+        "The calls a peer link on `session` makes of this server, which answers them as the link's owner."
+        return {Method.PLUGIN: plugin_answerer(self.pymux, lambda: self._host_on(session), dialled=False)}
+
+    def _host_on(self, session: Session) -> str | None:
+        "The host the peer link on `session` names, or None when no link is on it."
+        for link in self.pymux.peer_links():
+            pipe = link.connection.pipe_connection
+            if isinstance(pipe, ChannelConnection) and pipe.channel.session is session:
+                return link.host
+        return None
 
     async def deliver(self) -> None:
         """

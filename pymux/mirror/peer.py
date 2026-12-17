@@ -40,6 +40,7 @@ from pyte.sequences.file_transfer import Malformed as TransferMalformed
 from pyte.sequences.file_transfer import TransferCommand
 from pyte.sequences.kitty_clipboard import strict_b64decode
 from pyte.sequences.kitty_dnd import DndPacket, Malformed
+from pywire.rpc import Calls
 from pywire.session import Channel, KeyedChannel, SessionLost
 
 from ..client.defaults import is_ssh_url
@@ -55,6 +56,7 @@ from ..graphics.kitty_frames import decoders
 from ..log import logger
 from ..options.tables import PeerCopyRow, PeerPlaceRow
 from ..pipes.base import BrokenPipeError
+from ..pipes.calls import Caller, Method
 from ..pipes.channel import ChannelConnection
 from ..pipes.keyed import ChannelKeyed, KeyedPipe
 from ..wayland.browsers import BrowserRefused
@@ -63,7 +65,7 @@ from .clipboard_asks import clipboard_answer
 from .copying import place_of
 from .dial import PeerStream, abort, dial, dial_beside, ssh_connection_of
 from .files import Relays
-from .plugin_messages import PluginAsks, plugin_answer
+from .plugin_messages import plugin_answerer
 from .program import HOLD_FOR_FRESH, RemoteProgram
 from .rows import server_label
 from .source import PANE_LABEL
@@ -78,6 +80,7 @@ if TYPE_CHECKING:
     from prompt_toolkit.data_structures import Size
     from pyte.keys.events import KeyProfile
     from pyte.mouse import MouseInput
+    from pywire.rpc import Handler
 
     from ..connection.client_state import ClientState
     from ..core.main import Pymux
@@ -456,7 +459,7 @@ class Peer:
         "relink": Keep.DROPPED,
         "_waiting": Keep.DROPPED,
         "log_asks": Keep.DROPPED,
-        "plugin_asks": Keep.DROPPED,
+        "caller": Keep.DROPPED,
         "relays": Keep.DROPPED,
         "_tasks": Keep.DROPPED,
         "_sessions": Keep.DROPPED,
@@ -515,8 +518,8 @@ class Peer:
         self._waiting = _PaneWaiting(self)
         #: The `show-log -p` requests that wait for the owner. Lillecarl/pyterm#936.
         self.log_asks = LogAsks(self.send)
-        #: The plugin messages that wait for the owner. Lillecarl/pyterm#988.
-        self.plugin_asks = PluginAsks(self.send)
+        #: The calls this side makes of the owner, over the current connection.
+        self.caller = Caller(None)
         #: The owner's `pymux receive` requests that a client here answers. Lillecarl/pyterm#949.
         self.relays = Relays(pymux, self.send)
         #: The ports the owner asked this side to forward, on the SSH
@@ -896,7 +899,11 @@ class Peer:
         # This runs in the server's own scope: what it raises would end
         # every client, so the link's trouble stays the link's.
         try:
-            async with anyio.create_task_group() as tasks:
+            async with (
+                Calls.running(stream.stream.session, self._answers()) as calls,
+                anyio.create_task_group() as tasks,
+            ):
+                self.caller = Caller(calls)
                 self._tasks = tasks
                 tasks.start_soon(self._write, stream)
                 tasks.start_soon(self._accept_panes, stream, tasks)
@@ -947,7 +954,7 @@ class Peer:
             self.stream = None
             self._tasks = None
             self.log_asks.gone()
-            self.plugin_asks.gone()
+            self.caller.gone()
             self.relays.gone()
             self.tree.pymux.polkit.owner_gone(self)
             self._send.close()
@@ -1061,11 +1068,12 @@ class Peer:
                 self.traffic.written(time.monotonic() - outgoing.at, waiting, None)
         await stream.aclose()
 
+    def _answers(self) -> dict[str, Handler]:
+        "The calls the owner makes of this side."
+        return {Method.PLUGIN: plugin_answerer(self.tree.pymux, lambda: self.address, dialled=True)}
+
     async def _answer_log(self, packet: Message) -> None:
         self.send(await anyio.to_thread.run_sync(log_answer, packet))
-
-    async def _answer_plugin(self, packet: Message) -> None:
-        self.send(await plugin_answer(self.tree.pymux, packet, self.address, dialled=True))
 
     async def _answer_clipboard(self, packet: Message) -> None:
         self.send(await clipboard_answer(self.tree.pymux, packet))
@@ -1119,13 +1127,6 @@ class Peer:
             return
         if packet.get(Field.CMD) == Packet.LOG:
             self.log_asks.answered(packet)
-            return
-        if packet.get(Field.CMD) == Packet.PLUGIN_ASK:
-            if self._tasks is not None:
-                self._tasks.start_soon(self._answer_plugin, packet)
-            return
-        if packet.get(Field.CMD) == Packet.PLUGIN_ANSWER:
-            self.plugin_asks.answered(packet)
             return
         if packet.get(Field.CMD) == Packet.CLIPBOARD_ASK:
             if self._tasks is not None:

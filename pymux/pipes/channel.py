@@ -18,11 +18,14 @@ from libpymux.wire import Compressor, PacketReader
 from pywire.session import SessionLost
 
 from .base import BrokenPipeError, PipeConnection
+from .calls import Caller
 from .keyed import ChannelKeyed
 from .lossy import LossyPipe
 
 if TYPE_CHECKING:
     from pywire.session import Channel
+
+    from .calls import Method
 
 __all__ = ["COMPRESS_IN_A_THREAD", "LABEL", "LINGER_SECONDS", "TOO_SLOW_BYTES", "ChannelConnection"]
 
@@ -55,8 +58,11 @@ class ChannelConnection(PipeConnection):
 
     can_compress = True
 
-    def __init__(self, channel: Channel) -> None:
+    def __init__(self, channel: Channel, caller: Caller | None = None) -> None:
         self.channel = channel
+        #: The calls this connection makes over its session; none for a
+        #: channel whose session answers no calls here.
+        self.caller = caller if caller is not None else Caller(None)
         self._reader = PacketReader()
         self._ready: deque[Message] = deque()
         self._closed = False
@@ -126,6 +132,10 @@ class ChannelConnection(PipeConnection):
             raise BrokenPipeError from None
 
     @override
+    async def call(self, method: Method, payload: bytes) -> bytes:
+        return await self.caller.call(method, payload)
+
+    @override
     async def read(self) -> Message:
         while not self._ready:
             if self._closed:
@@ -180,6 +190,7 @@ class ChannelConnection(PipeConnection):
             return
         self._closed = True
         self._nothing_waits.set()
+        self.caller.gone()
         self.channel.close()
 
     @override
