@@ -118,6 +118,7 @@ class MirrorWindowSource:
         try:
             self.pipe = pipe = await self.link.connection.pipe_connection.open_beside(PANE_LABEL)
         except BrokenPipeError:
+            self._let_the_window_go()
             return
         try:
             encode = await self.link.turn(pipe)
@@ -133,6 +134,13 @@ class MirrorWindowSource:
             pipe.close()
             self.pipe = None
             self.link.mirrors_sent += pipe.bytes_out
+            self._let_the_window_go()
+
+    def _let_the_window_go(self) -> None:
+        "No frame goes any more: a pacer that waits on the one in flight waits no longer."
+        self.stopped = True
+        self._in_flight = False
+        self._taken.set()
 
     async def _send(self, pipe: PipeConnection, encode: Callable[[Message], bytes]) -> None:
         widget = self.widget
