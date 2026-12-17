@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import enum
 import os
 import signal
 import socket
@@ -17,6 +18,7 @@ from libpymux.sockets import servers_newest_first
 from libpymux.wire import PacketReader
 from prompt_toolkit.input.vt100 import raw_mode
 from prompt_toolkit.output.vt100 import Vt100_Output
+from pywire.session import SessionLost
 
 from .audio import AudioClient, sound_devices
 from .reconnect import draw
@@ -26,13 +28,38 @@ from .terminal import DELETE_EVERY_IMAGE, TerminalClient, keyboard_readable
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
+    from libpymux.dialing import ChannelStream
     from prompt_toolkit.output import ColorDepth
+    from pywire.session import Session
 
 #: How often a client waiting for a restarted server tries the socket,
 #: in seconds.
 RETRY_EVERY = 0.1
 
+
+class NextServer(enum.Enum):
+    "What a client waiting for the next server found."
+
+    #: The next server serves the session on: attach again on it.
+    KEPT = enum.auto()
+    #: A server took the socket again, and knows not the session: `socket` connects to it.
+    DIALED = enum.auto()
+    #: None in time, or the person left.
+    GONE = enum.auto()
+
+
+async def _leave_on_q(stdin_fd: int, waiting: anyio.CancelScope) -> None:
+    "End the wait for the next server when the person presses q, or their input ends."
+    while True:
+        await keyboard_readable(stdin_fd)
+        pressed = os.read(stdin_fd, 1024)
+        if not pressed or b"q" in pressed:
+            waiting.cancel()
+            return
+
+
 __all__ = [
+    "NextServer",
     "PosixClient",
     "list_clients",
 ]
@@ -64,6 +91,9 @@ class PosixClient(TerminalClient):
         #: The loop's thread and token, for a send from another thread.
         self._loop_thread: int | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
+        #: How many carriers the session had run over when the server said
+        #: it restarts: a later one is the next server's.
+        self._carriers_at_notice: int | None = None
 
         #: Sound, where this machine can play it. Lillecarl/pyterm#659.
         devices = sound_devices()
@@ -93,15 +123,7 @@ class PosixClient(TerminalClient):
                 async with anyio.create_task_group() as tasks:
                     self.tasks = tasks
                     tasks.start_soon(self._follow_the_size, resizes)
-                    while await self._attachment(tasks, stdin_fd, detach_other_clients, color_depth):
-                        # A server that said it is restarting is waited
-                        # for; any other is gone, and the way out through
-                        # the `finally` puts the terminal back -- once,
-                        # whatever ended the loop. Lillecarl/pyterm#406.
-                        if self.restart_wait is None or not await self._wait_for_the_next_server(stdin_fd):
-                            break
-                        if self.audio is not None:
-                            self.audio.close()
+                    await self._attachments(tasks, stdin_fd, detach_other_clients, color_depth)
                     tasks.cancel_scope.cancel()
             finally:
                 self.tasks = None
@@ -115,22 +137,59 @@ class PosixClient(TerminalClient):
         async for _signal in resizes:
             self._send_size()
 
-    async def _attachment(
+    async def _attachments(
         self,
         tasks: anyio.abc.TaskGroup,
         stdin_fd: int,
         detach_other_clients: bool,
         color_depth: ColorDepth | None,
+    ) -> None:
+        """
+        Attach, and again after each restart a server announced. The
+        next attachment goes on the session this client kept when the
+        next server serves it on, as an upgrade's does, and on a new
+        session when not. Any other end is the end: the way out through
+        `_attach`'s `finally` puts the terminal back once, whatever
+        ended it. Lillecarl/pyterm#406, Lillecarl/pyterm#411,
+        Lillecarl/pyterm#1135.
+        """
+        while True:
+            connected, self.socket = self.socket, None
+            async with dialing_unix(self.socket_name, connected) as stream:
+                while True:
+                    if not await self._attachment(tasks, stream, stdin_fd, detach_other_clients, color_depth):
+                        return
+                    found = await self._wait_for_the_next_server(stdin_fd, stream.session)
+                    if self.audio is not None:
+                        self.audio.close()
+                    if found is not NextServer.KEPT:
+                        break
+                    # This side's end too, for the session to let the connection go.
+                    await stream.send_eof()
+                    try:
+                        stream = await stream.beside()
+                    except anyio.BrokenResourceError:
+                        return
+            if found is not NextServer.DIALED:
+                return
+
+    async def _attachment(
+        self,
+        tasks: anyio.abc.TaskGroup,
+        stream: ChannelStream,
+        stdin_fd: int,
+        detach_other_clients: bool,
+        color_depth: ColorDepth | None,
     ) -> bool:
         """
-        Serve one session until its connection ends, and say whether it
-        did: False is the person's input side ending. The keyboard is
-        read only here, so a person waiting for a restarted server types
-        to nothing.
+        Serve one connection until it ends, and say whether it did: False
+        is the person's input side ending. The keyboard is read only
+        here, so a person waiting for a restarted server types to
+        nothing.
         """
-        connected, self.socket = self.socket, None
         ended = False
-        async with dialing_unix(self.socket_name, connected) as stream, anyio.create_task_group() as attachment:
+        self._carriers_at_notice = None
+        async with anyio.create_task_group() as attachment:
             self._sender.open(stream)
             attachment.start_soon(self._sender.run)
             attachment.start_soon(self._read_keyboard, stdin_fd, attachment.cancel_scope)
@@ -143,7 +202,7 @@ class PosixClient(TerminalClient):
             attachment.cancel_scope.cancel()
         return ended
 
-    async def _read_server(self, stream: anyio.abc.ByteStream, tasks: anyio.abc.TaskGroup) -> None:
+    async def _read_server(self, stream: ChannelStream, tasks: anyio.abc.TaskGroup) -> None:
         "Handle the server's packets until the connection ends."
         reader = PacketReader()
         while True:
@@ -158,6 +217,8 @@ class PosixClient(TerminalClient):
                     tasks.start_soon(self.browsers.run, packet, None)
                     continue
                 self._process(packet)
+                if self.restart_wait is not None and self._carriers_at_notice is None:
+                    self._carriers_at_notice = stream.session.carriers
 
     async def _read_keyboard(self, stdin_fd: int, attachment: anyio.CancelScope) -> None:
         """
@@ -172,18 +233,18 @@ class PosixClient(TerminalClient):
                 attachment.cancel()
                 return
 
-    async def _wait_for_the_next_server(self, stdin_fd: int) -> bool:
+    async def _wait_for_the_next_server(self, stdin_fd: int, session: Session | None) -> NextServer:
         """
-        Connect to the server that follows a restart, on the same socket.
+        Reach the server that follows a restart, on the same socket.
 
         Waits `restart_wait` seconds at most, and says so on the screen
-        with a way out: q leaves. Returns whether a server answered.
-        The modes and keyboard flags the old server pushed come off
-        first; the new one pushes its own. Lillecarl/pyterm#411.
+        with a way out: q leaves. The modes and keyboard flags the old
+        server pushed come off first; the new one pushes its own.
+        Lillecarl/pyterm#411.
         """
         wait = self.restart_wait
         if wait is None:
-            return False
+            return NextServer.GONE
         self.restart_wait = None
         self._restore_modes()
         self._pop_kitty_flags()
@@ -207,27 +268,38 @@ class PosixClient(TerminalClient):
             ],
         )
 
+        found = NextServer.GONE
+        with anyio.move_on_after(wait):
+            async with anyio.create_task_group() as waiting:
+                waiting.start_soon(_leave_on_q, stdin_fd, waiting.cancel_scope)
+                found = await self._next_server(session)
+                waiting.cancel_scope.cancel()
+        if found is NextServer.GONE:
+            self.exit_code = 1
+        return found
+
+    async def _next_server(self, session: Session | None) -> NextServer:
+        """
+        A carrier newer than the one the notice came on is the next
+        server serving the session on. A session lost is a server that
+        knows it not, and a new one is dialed.
+        """
+        if session is not None and self._carriers_at_notice is not None:
+            with contextlib.suppress(SessionLost):
+                await session.wait_for_carrier(self._carriers_at_notice + 1)
+                return NextServer.KEPT
         # Nothing says when a server takes the socket again, so the
         # connect is tried every `RETRY_EVERY` seconds.
-        with anyio.move_on_after(wait):
-            while True:
-                attempt = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                try:
-                    attempt.connect(self.socket_name)
-                except OSError:
-                    attempt.close()
-                else:
-                    self.socket = attempt
-                    return True
-
-                with anyio.move_on_after(RETRY_EVERY):
-                    await keyboard_readable(stdin_fd)
-                    pressed = os.read(stdin_fd, 1024)
-                    if not pressed or b"q" in pressed:
-                        break
-
-        self.exit_code = 1
-        return False
+        while True:
+            attempt = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                attempt.connect(self.socket_name)
+            except OSError:
+                attempt.close()
+            else:
+                self.socket = attempt
+                return NextServer.DIALED
+            await anyio.sleep(RETRY_EVERY)
 
     @override
     def send_packet(self, data: Message) -> None:

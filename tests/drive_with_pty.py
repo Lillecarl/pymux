@@ -2425,6 +2425,8 @@ def check_an_upgraded_server_keeps_the_client_and_the_pane(tmp):
         terminal.wait_for(b"KEPT-MESSAGE", since=back)
         assert terminal.client.poll() is None, "the client left after it attached to the new build"
         assert _client_ids(terminal.sock_path) == before, "the client came back as somebody else"
+        # On the session it kept, with no new one. Lillecarl/pyterm#1135.
+        assert "A client connects again on its session" in terminal.server_log.read_text()
 
         print("an upgraded server keeps the client and the pane: ok")
     except Exception:

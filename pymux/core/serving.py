@@ -122,7 +122,7 @@ class Serving:
                     for channel in list(session.channels.values()):
                         if channel.accepted:
                             tasks.start_soon(_end_handed_over, channel)
-                    tasks.start_soon(self._accept_channels, session)
+                    tasks.start_soon(self._accept_channels, session, True)
                 if server.sessions:
                     logger.info("Serving %d sessions on from the server before.", len(server.sessions))
                 tasks.start_soon(server.serve_all, listener)
@@ -151,7 +151,7 @@ class Serving:
             self._serving.cancel()
         self.serve_listener(handover)
 
-    async def _accept_channels(self, session: Session) -> None:
+    async def _accept_channels(self, session: Session, handed_over: bool = False) -> None:
         "Each channel labelled `LABEL` is one client; anything else is no client of ours."
         with suppress(SessionLost, anyio.EndOfStream):
             while True:
@@ -159,6 +159,9 @@ class Serving:
                 if channel.label != LABEL or type(channel) is not Channel:
                     channel.close()
                     continue
+                if handed_over:
+                    logger.info("A client connects again on its session %s from the server before.", session.ident)
+                    handed_over = False
                 self.accept_connection(ChannelConnection(channel))
 
     async def deliver(self) -> None:
