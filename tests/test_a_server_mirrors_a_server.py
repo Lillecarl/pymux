@@ -1261,6 +1261,27 @@ async def test_receive_there_asks_the_person_who_attaches_here(two_servers, tmp_
     assert not peer.peers.by_address[owner.socket_name].relays.held
 
 
+async def test_a_completion_of_receive_there_lists_the_directory_of_the_person_here(two_servers):
+    "The owner calls the peer, and the peer asks the client of the pane. Lillecarl/pyterm#949, Lillecarl/pyterm#1135."
+    from pymux.connection.files import Files
+
+    owner, peer, client = two_servers
+    there, _here = await shown_here(owner, peer, client)
+    client.client.sends_files = True
+    client.client.files = Files(client.client)
+    asked: list[str] = []
+
+    async def names_in(path: str) -> list[str]:
+        asked.append(path)
+        return ["a/", "b"]
+
+    client.client.files.names_in = names_in
+    (link,) = owner.peer_links()
+    with fair_anyio.fail_after(10):
+        assert await link.files.sender(there).names_in("~/x") == ["a/", "b"]
+    assert asked == ["~/x"]
+
+
 async def test_a_window_shown_again_draws_once_its_mirror_caught_up(two_servers, monkeypatch):
     "Nothing changed there either: the owner answers the resume, and the client draws then, not at the hold's end."
     monkeypatch.setattr(mirror_peer, "HOLD_FOR_FRESH", 30.0)

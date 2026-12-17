@@ -146,7 +146,7 @@ class PeerLink:
         #: The machine of the peer, as its `peer` said; "" from one without `Capability.LOGS`.
         self.host = host
         #: The `pymux receive` requests that wait for the peer's client. Lillecarl/pyterm#949.
-        self.files = LinkFiles(self.queue)
+        self.files = LinkFiles(self.queue, connection.pipe_connection)
         #: What the peer forwards for this server, as it last reported
         #: (`Capability.FORWARDS`). Lillecarl/pyterm#976.
         self.forwards: list[dict[str, Any]] = []
@@ -541,10 +541,6 @@ class PeerLink:
     @_PACKETS.handles(Packet.PEER_UPLOAD)
     def _on_upload(self, packet: Message) -> None:
         self.files.took_part(packet)
-
-    @_PACKETS.handles(Packet.PEER_FILES_LISTED)
-    def _on_files_listed(self, packet: Message) -> None:
-        self.files.listed(packet)
 
     @_PACKETS.handles(Packet.MIRROR_CLIPBOARD_IMAGE)
     def _on_clipboard_image(self, packet: Message) -> None:

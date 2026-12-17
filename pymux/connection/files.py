@@ -10,13 +10,12 @@ from __future__ import annotations
 from contextlib import suppress
 from typing import TYPE_CHECKING, ClassVar
 
-import anyio
 from libpymux.protocol import Field, Message, Packet
 from pyte.keep import Keep
 
 from ..enums import FileTransfer
 from ..pipes.base import BrokenPipeError
-from .uploads import LIST_SECONDS, Listing, Upload
+from .uploads import LIST_SECONDS, Upload, ask_names
 
 if TYPE_CHECKING:
     from ..mirror.files import Relay
@@ -46,7 +45,6 @@ class Files:
         "client": Keep.REBUILT,
         # A `pymux receive` that waits ends when the client goes.
         "uploads": Keep.DROPPED,
-        "listings": Keep.DROPPED,
     }
 
     def __init__(self, client: ClientRole) -> None:
@@ -54,7 +52,6 @@ class Files:
 
         #: An `Upload` the command here waits on, or a peer's `Relay`.
         self.uploads: dict[str, Upload | Relay] = {}
-        self.listings: dict[str, Listing] = {}
 
     def saved(self, packet: Message) -> None:
         # Where the client saved a pane's download, or why it did not.
@@ -70,11 +67,6 @@ class Files:
         upload = self.uploads.get(str(packet.get(Field.REQUEST)))
         if upload is not None:
             upload.take(packet)
-
-    def listed(self, packet: Message) -> None:
-        listed = self.listings.pop(str(packet.get(Field.REQUEST)), None)
-        if listed is not None:
-            listed.take(packet)
 
     def ask_for(self, paths: list[str], pane: str) -> Upload:
         """
@@ -118,19 +110,10 @@ class Files:
         """
         if self.client.connection.closed:
             return []
-        listed = Listing(path)
-        self.listings[listed.request] = listed
-        self.client.connection.send_packet(listed.packet())
-        with anyio.move_on_after(LIST_SECONDS):
-            await listed.answered.wait()
-        self.listings.pop(listed.request, None)
-        return listed.names
+        return await ask_names(self.client.connection.pipe_connection, path, LIST_SECONDS)
 
     def client_went(self) -> None:
         "End every request: a `pymux receive` waiting for this client would wait for ever."
         for upload in self.uploads.values():
             upload.end("the client went before it answered")
         self.uploads.clear()
-        for listed in self.listings.values():
-            listed.answered.set()
-        self.listings.clear()

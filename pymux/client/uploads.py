@@ -46,7 +46,6 @@ __all__ = [
     "grant_answers",
     "home_as_tilde",
     "inspect",
-    "listed_packet",
     "listing",
     "outcome_packets",
     "question",
@@ -236,11 +235,6 @@ def listing(asked: str, home: Path, roots: tuple[Path, ...], granted: bool) -> l
             continue
         names.append(child.name + "/" if real.is_dir() else child.name)
     return names
-
-
-def listed_packet(request: str, names: list[str]) -> Message:
-    "The answer to `list-files`."
-    return {Field.CMD: Packet.FILES_LISTED, Field.REQUEST: request, Field.PATHS: names}
 
 
 def allowed(wanted: Iterable[Wanted], roots: tuple[Path, ...]) -> bool:

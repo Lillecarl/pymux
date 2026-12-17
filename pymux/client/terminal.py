@@ -23,8 +23,8 @@ import socket
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping
-from typing import TYPE_CHECKING, Any, ClassVar
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 import anyio
 import anyio.lowlevel
@@ -739,13 +739,17 @@ class TerminalClient(Client):
         if self.audio is not None:
             self.audio.heard(packet)
 
-    #: The calls the server makes of this client: `show-log -t` reads
-    #: this machine's log, which the server cannot. Lillecarl/pyterm#936.
-    answers: ClassVar[Mapping[str, Handler]] = {Method.LOG: answer_log}
+    def answers(self) -> dict[str, Handler]:
+        """
+        The calls the server makes of this client: what only this machine
+        reads. `show-log -t` reads its log (Lillecarl/pyterm#936), and a
+        completion of `pymux receive` lists a directory (Lillecarl/pyterm#747).
+        """
+        return {Method.LOG: answer_log, Method.LIST_FILES: self.sending_files.answer_names}
 
     async def answer_calls(self, session: Session) -> None:
         "Answer the server's calls on `session` until the attachment ends."
-        async with Calls.running(session, self.answers):
+        async with Calls.running(session, self.answers()):
             await anyio.sleep_forever()
 
     async def carry_sound(self, session: Session) -> None:
@@ -840,10 +844,6 @@ class TerminalClient(Client):
     @_PACKETS.handles(Packet.FILES_WITHDRAWN)
     def _on_files_withdrawn(self, packet: Message) -> None:
         self.sending_files.withdrawn(str(packet.get(Field.REQUEST) or ""))
-
-    @_PACKETS.handles(Packet.LIST_FILES)
-    def _on_list_files(self, packet: Message) -> None:
-        self.sending_files.listing_asked(packet)
 
     @_PACKETS.handles(Packet.KITTY_TRANSFER)
     def _on_kitty_transfer(self, packet: Message) -> None:

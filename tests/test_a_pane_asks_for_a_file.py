@@ -36,8 +36,9 @@ from pymux.client.uploads import (
     upload_settings,
 )
 from pymux.commands.receive import wait_for_files
-from pymux.connection.uploads import LIST_SECONDS, Upload, receive_into
+from pymux.connection.uploads import LIST_SECONDS, NamesAsked, NamesListed, Upload, receive_into
 from pymux.core.main import Pymux
+from pymux.pipes.calls import Method, decode, encode
 
 SIZE = Size(rows=24, columns=80)
 
@@ -434,35 +435,42 @@ async def test_the_client_answers_a_listing_without_asking(home, config):
     (home / "x.pdf").write_bytes(DATA)
     config.write_text("set-client-option upload-paths ~\n")
     client = AskedClient(config)
-    async with anyio.create_task_group() as tasks:
-        client.tasks = tasks
-        client._process({Field.CMD: Packet.LIST_FILES, Field.REQUEST: "one", Field.PATH: "~"})
-        [answered] = await once(
-            lambda: client.of(Packet.FILES_LISTED), 10.0, lambda: "no listing; sent %r" % (client.sent,)
-        )
-        assert answered == {Field.CMD: Packet.FILES_LISTED, Field.REQUEST: "one", Field.PATHS: ["x.pdf"]}
-        assert client.sending_files.asking is None
+    with fair_anyio.fail_after(10):
+        answered = await client.answers()[Method.LIST_FILES](encode(NamesAsked("~")))
+    assert decode(answered, NamesListed).names == ["x.pdf"]
+    assert client.sending_files.asking is None
 
 
 async def test_the_server_waits_for_a_listing_then_gives_up():
     async with over_connection() as session:
         state, _ = await session.attach("listed", SIZE, forwards=True)
         connection = state.client.connection
+        far = connection.pipe_connection._peer
+        assert far is not None
+        asked: list[str] = []
+        given_up = anyio.Event()
 
-        async def answer_soon() -> None:
-            await once(lambda: connection.client.files.listings, 10.0, lambda: "never asked")
-            [request] = connection.client.files.listings
-            connection._process({Field.CMD: Packet.FILES_LISTED, Field.REQUEST: request, Field.PATHS: ["a/", "b"]})
+        async def lists(payload: bytes) -> bytes:
+            asked.append(decode(payload, NamesAsked).path)
+            return encode(NamesListed(["a/", "b"]))
 
-        async with anyio.create_task_group() as tasks:
-            tasks.start_soon(answer_soon)
-            assert await connection.client.files.names_in("~") == ["a/", "b"]
-        assert connection.client.files.listings == {}
+        async def never(payload: bytes) -> bytes:
+            try:
+                await anyio.sleep_forever()
+            finally:
+                given_up.set()
+            return payload
 
-        # Nobody answers this one.
-        with anyio.fail_after(LIST_SECONDS + 5):
+        far.answers = {Method.LIST_FILES: lists}
+        with fair_anyio.fail_after(10):
+            assert await connection.client.files.names_in("~/x") == ["a/", "b"]
+        assert asked == ["~/x"]
+
+        # Nobody answers this one, and the wait that gives up ends the call.
+        far.answers = {Method.LIST_FILES: never}
+        with fair_anyio.fail_after(LIST_SECONDS + 5):
             assert await connection.client.files.names_in("~") == []
-        assert connection.client.files.listings == {}
+            await given_up.wait()
 
 
 def test_upload_paths_takes_several(home):
@@ -678,23 +686,20 @@ async def test_a_shell_in_a_pane_completes_the_persons_paths(tmp_path, home, con
 
     pymux = Pymux()
     pymux.serving.listen_on_socket(str(tmp_path / "pymux.sock"))
-    connection_of: list = []
-    client = AskedClient(config, send=lambda packet: connection_of[0]._process(packet))
+    client = AskedClient(config)
     client.sending_files.grant_until = client.clock.now + 60
-
-    def read_packet(packet: dict) -> None:
-        if packet[Field.CMD] == Packet.LIST_FILES:
-            client._process(packet)
 
     complete = (
         "from pymux.entry_points.completion import _person_paths\n"
         "for prefix in ('~/note', '~/notes/t'):\n"
         "    print([path for path in _person_paths(prefix) if path.startswith(prefix)])\n"
     )
-    async with over_connection(pymux=pymux, read_packet=read_packet) as session:
+    async with over_connection(pymux=pymux) as session:
         state, _ = await session.attach("remote", SIZE, forwards=True)
         state.client.sends_files = True
-        connection_of.append(state.client.connection)
+        far = state.client.connection.pipe_connection._peer
+        assert far is not None
+        far.answers = client.answers()
         async with anyio.create_task_group() as tasks:
             client.tasks = tasks
             with set_app(state.app):

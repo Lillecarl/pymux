@@ -288,8 +288,6 @@ class Packet(StrEnum):
     # "Draw my terminal again from nothing": the client drew over the
     # frame, for a question of its own.
     REDRAW = "redraw"
-    # The names `list-files` asked for, under `paths`.
-    FILES_LISTED = "files-listed"
 
     # The server tells.
     OUT = "out"
@@ -354,10 +352,6 @@ class Packet(StrEnum):
     # "Nobody waits for `request` any more": the `pymux receive` that
     # asked was stopped. The client takes its question down.
     FILES_WITHDRAWN = "files-withdrawn"
-    # "Which names are in the directory `path`?", under the id
-    # `request`, to complete `pymux receive`. The client answers only
-    # inside a grant or `upload-paths`.
-    LIST_FILES = "list-files"
     # Either side: one command of kitty's file transfer, OSC 5113, as it
     # stands after `5113;`, under `data`. The server sends what the
     # program in the pane `pane` said, and the client answers as the
@@ -532,17 +526,14 @@ class Packet(StrEnum):
     # the key goes to as `mirror-clipboard-image`. Lillecarl/pyterm#958.
     CLIPBOARD_IMAGE = "clipboard-image"
     MIRROR_CLIPBOARD_IMAGE = "mirror-clipboard-image"
-    # Owner to peer: `send-files` and `list-files` for a person who
-    # attaches through the peer, with the owner's `request` and
-    # `pane_id`; and `files-withdrawn` when `pymux receive` stops
-    # waiting. Peer to owner: each `upload` and `upload-done` of the
-    # peer's client, whole under `data`, and the names it listed.
-    # Lillecarl/pyterm#949.
+    # Owner to peer: `send-files` for a person who attaches through the
+    # peer, with the owner's `request` and `pane_id`; and
+    # `files-withdrawn` when `pymux receive` stops waiting. Peer to
+    # owner: each `upload` and `upload-done` of the peer's client, whole
+    # under `data`. Lillecarl/pyterm#949.
     MIRROR_SEND_FILES = "mirror-send-files"
     MIRROR_FILES_WITHDRAWN = "mirror-files-withdrawn"
-    MIRROR_LIST_FILES = "mirror-list-files"
     PEER_UPLOAD = "peer-upload"
-    PEER_FILES_LISTED = "peer-files-listed"
     # Owner to peer: a polkit request under `request`, whole, each time
     # it changes; `polkit-done` when it ends. Peer to owner: what the
     # person did, `reply` with the answer as `data`; and `polkit-answerers`,

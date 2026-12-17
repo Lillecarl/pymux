@@ -13,16 +13,16 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING
 
-import anyio
 from libpymux.protocol import Field, Message, Packet
 
 from ..connection.files import why_it_sends_no_file
-from ..connection.uploads import LIST_SECONDS, Listing, Upload, send_files_packet
+from ..connection.uploads import LIST_SECONDS, Upload, ask_names, send_files_packet
 
 if TYPE_CHECKING:
     from ..connection.files import Files
     from ..core.main import Pymux
     from ..core.pane import Pane
+    from ..pipes.calls import Calling
 
 __all__ = ["LinkFiles", "PeerSender", "Relay", "Relays"]
 
@@ -30,10 +30,11 @@ __all__ = ["LinkFiles", "PeerSender", "Relay", "Relays"]
 class LinkFiles:
     "The owner's side: what `pymux receive` waits on from one peer."
 
-    def __init__(self, queue: Callable[[Message], None]) -> None:
+    def __init__(self, queue: Callable[[Message], None], far: Calling) -> None:
         self.queue = queue
+        #: The peer, for the calls the owner makes of it.
+        self.far = far
         self.uploads: dict[str, Upload] = {}
-        self.listings: dict[str, Listing] = {}
 
     def sender(self, pane: Pane) -> PeerSender:
         return PeerSender(self, pane)
@@ -47,19 +48,11 @@ class LinkFiles:
         if upload is not None:
             upload.take(inner)
 
-    def listed(self, packet: Message) -> None:
-        listed = self.listings.pop(str(packet.get(Field.REQUEST)), None)
-        if listed is not None:
-            listed.take(packet)
-
     def gone(self) -> None:
         "The link ended: a `pymux receive` waiting on it would wait for ever."
         for upload in self.uploads.values():
             upload.end("the peer went before its client answered")
         self.uploads.clear()
-        for listed in self.listings.values():
-            listed.answered.set()
-        self.listings.clear()
 
 
 class PeerSender:
@@ -88,21 +81,8 @@ class PeerSender:
             self.files.queue({Field.CMD: Packet.MIRROR_FILES_WITHDRAWN, Field.REQUEST: upload.request})
 
     async def names_in(self, path: str) -> list[str]:
-        listed = Listing(path)
-        self.files.listings[listed.request] = listed
-        self.files.queue(
-            {
-                Field.CMD: Packet.MIRROR_LIST_FILES,
-                Field.REQUEST: listed.request,
-                Field.PATH: path,
-                Field.PANE_ID: int(self.pane.pane_id),
-            }
-        )
         # The peer waits `LIST_SECONDS` on its client, and the link adds a round trip.
-        with anyio.move_on_after(2 * LIST_SECONDS):
-            await listed.answered.wait()
-        self.files.listings.pop(listed.request, None)
-        return listed.names
+        return await ask_names(self.files.far, path, 2 * LIST_SECONDS, int(self.pane.pane_id))
 
 
 class Relay:
@@ -172,12 +152,12 @@ class Relays:
             files, relay = held
             files.stop_waiting(relay)
 
-    async def list_files(self, pane: Pane | None, packet: Message) -> None:
+    async def names_in(self, pane: Pane | None, path: str) -> list[str]:
+        "What the client of `pane` lists of `path`, for the owner's completion."
         client = self.pymux.outward.download_client(pane) if pane is not None else None
-        names: list[str] = []
-        if why_it_sends_no_file(client) is None and client is not None:
-            names = await client.client.files.names_in(str(packet.get(Field.PATH) or "~"))
-        self.send({Field.CMD: Packet.PEER_FILES_LISTED, Field.REQUEST: packet.get(Field.REQUEST), Field.PATHS: names})
+        if why_it_sends_no_file(client) is not None or client is None:
+            return []
+        return await client.client.files.names_in(path or "~")
 
     def gone(self) -> None:
         "The link to the owner ended: withdraw what the clients here were asked."

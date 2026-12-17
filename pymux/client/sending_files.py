@@ -26,6 +26,8 @@ from pyte.sequences.rendition import Sgr, sgr
 from pymux.config import client_options_in, find_configs
 from pymux.graphics.graphics import RESTORE_CURSOR, SAVE_CURSOR
 
+from ..connection.uploads import NamesAsked, NamesListed
+from ..pipes.calls import decode, encode
 from .uploads import (
     ESCAPE,
     Answer,
@@ -35,7 +37,6 @@ from .uploads import (
     answer_of,
     done_packet,
     inspect,
-    listed_packet,
     listing,
     outcome_packets,
     question,
@@ -161,16 +162,15 @@ class SendingFiles:
         self.looking.add(request)
         self.off_the_loop(look, then)
 
-    def listing_asked(self, packet: Message) -> None:
+    async def answer_names(self, payload: bytes) -> bytes:
         "A completion of `pymux receive` asks what a directory here holds. Nobody is asked."
-        request = str(packet.get(Field.REQUEST) or "")
-        asked = str(packet.get(Field.PATH) or "")
+        asked = decode(payload, NamesAsked).path
         granted = self.granted()
 
         def look() -> list[str]:
             return listing(asked, Path.home(), self.settings().roots, granted)
 
-        self.off_the_loop(look, lambda names: self.client.send_packet(listed_packet(request, names)))
+        return encode(NamesListed(await anyio.to_thread.run_sync(look)))
 
     def withdrawn(self, request: str) -> None:
         "The `pymux receive` that asked stopped waiting: ask nothing more about it."

@@ -19,16 +19,26 @@ from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import anyio
+import msgspec
 from libpymux.protocol import Field, Message, Packet
+from pywire.rpc import CallFailed
 
 from ..files import ArrivingFiles, Whole, save
+from ..pipes.base import BrokenPipeError
+from ..pipes.calls import Method, decode, encode
+
+if TYPE_CHECKING:
+    from ..pipes.calls import Calling
 
 __all__ = [
     "LIST_SECONDS",
-    "Listing",
+    "NamesAsked",
+    "NamesListed",
     "Upload",
+    "ask_names",
     "receive_into",
     "send_files_packet",
 ]
@@ -115,23 +125,26 @@ def send_files_packet(request: str, paths: list[str], pane: str) -> Message:
     return {Field.CMD: Packet.SEND_FILES, Field.REQUEST: request, Field.PATHS: paths, Field.PANE: pane}
 
 
-class Listing:
-    "One `list-files` question, until the client answers or goes."
+class NamesAsked(msgspec.Struct, frozen=True):
+    #: The directory on the person's machine, as the person typed it.
+    path: str
+    #: The mirrored pane that asks, when an owner asks a peer.
+    pane_id: int | None = None
 
-    def __init__(self, path: str) -> None:
-        self.request = secrets.token_hex(8)
-        self.path = path
-        self.names: list[str] = []
-        self.answered = anyio.Event()
 
-    def packet(self) -> Message:
-        return {Field.CMD: Packet.LIST_FILES, Field.REQUEST: self.request, Field.PATH: self.path}
+class NamesListed(msgspec.Struct, frozen=True):
+    names: list[str] = []
 
-    def take(self, packet: Mapping[str, object]) -> None:
-        names = packet.get(Field.PATHS)
-        if isinstance(names, list):
-            self.names = [str(name) for name in names]
-        self.answered.set()
+
+async def ask_names(far: Calling, path: str, seconds: float, pane_id: int | None = None) -> list[str]:
+    """
+    The names the far end lets show in a directory on the person's
+    machine, for completing `pymux receive`. Empty when it answers
+    nothing within `seconds`, fails the call, or goes.
+    """
+    with anyio.move_on_after(seconds), suppress(BrokenPipeError, CallFailed):
+        return decode(await far.call(Method.LIST_FILES, encode(NamesAsked(path, pane_id))), NamesListed).names
+    return []
 
 
 async def receive_into(upload: Upload, directory: Path, say: Callable[[str], None]) -> list[str]:

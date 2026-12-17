@@ -50,13 +50,14 @@ from ..client.relink import Relink, Restarting, Wait
 from ..client.ssh_requests import added, forward_in, forwards_packet, removed
 from ..commands import CommandException
 from ..connection.log_asks import answer_log
+from ..connection.uploads import NamesAsked, NamesListed
 from ..core.forwarding import Direction, Forward, question
 from ..enums import Clipboard, Woke
 from ..graphics.kitty_frames import decoders
 from ..log import logger
 from ..options.tables import PeerCopyRow, PeerPlaceRow
 from ..pipes.base import BrokenPipeError
-from ..pipes.calls import Caller, Method
+from ..pipes.calls import Caller, Method, decode, encode
 from ..pipes.channel import ChannelConnection
 from ..pipes.keyed import ChannelKeyed, KeyedPipe
 from ..wayland.browsers import BrowserRefused
@@ -1070,7 +1071,14 @@ class Peer:
             Method.PLUGIN: plugin_answerer(self.tree.pymux, lambda: self.address, dialled=True),
             Method.LOG: answer_log,
             Method.CLIPBOARD: clipboard_answerer(self.tree.pymux),
+            Method.LIST_FILES: self._answer_names,
         }
+
+    async def _answer_names(self, payload: bytes) -> bytes:
+        "The owner completes `pymux receive` in a mirrored pane: its client here lists the directory."
+        asked = decode(payload, NamesAsked)
+        pane = self.tree.panes.get(asked.pane_id) if asked.pane_id is not None else None
+        return encode(NamesListed(await self.relays.names_in(pane, asked.path)))
 
     def _refusal(self, packet: Message) -> str | None:
         """
@@ -1167,12 +1175,8 @@ class Peer:
                     acts=bool(packet.get(Field.ACTS, True)),
                 )
             return
-        if packet.get(Field.CMD) in (Packet.MIRROR_SEND_FILES, Packet.MIRROR_LIST_FILES):
-            pane = self.tree.panes.get(pane_id) if isinstance(pane_id, int) else None
-            if packet.get(Field.CMD) == Packet.MIRROR_SEND_FILES:
-                self.relays.send_files(pane, packet)
-            elif self._tasks is not None:
-                self._tasks.start_soon(self.relays.list_files, pane, packet)
+        if packet.get(Field.CMD) == Packet.MIRROR_SEND_FILES:
+            self.relays.send_files(self.tree.panes.get(pane_id) if isinstance(pane_id, int) else None, packet)
             return
         if packet.get(Field.CMD) == Packet.MIRROR_FILES_WITHDRAWN:
             self.relays.withdrawn(packet)

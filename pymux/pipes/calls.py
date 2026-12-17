@@ -32,6 +32,8 @@ class Method(StrEnum):
     "The last lines of the far machine's pymux log, for `show-log`."
     CLIPBOARD = "pymux.clipboard"
     "The owner of a pane asks the peer for its person's clipboard."
+    LIST_FILES = "pymux.list-files"
+    "The names in a directory on the person's machine, for completing `pymux receive`."
 
 
 encode = msgspec.msgpack.Encoder().encode

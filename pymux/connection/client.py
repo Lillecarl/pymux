@@ -437,10 +437,6 @@ class ClientRole:
     def _on_upload(self, packet: Message) -> None:
         self.files.took_part(packet)
 
-    @_PACKETS.handles(Packet.FILES_LISTED)
-    def _on_files_listed(self, packet: Message) -> None:
-        self.files.listed(packet)
-
     @_PACKETS.handles(Packet.KITTY_TRANSFER)
     def _on_kitty_transfer(self, packet: Message) -> None:
         self.pymux.kitty_transfers.terminal_said(self.connection, str(packet.get(Field.DATA) or ""))

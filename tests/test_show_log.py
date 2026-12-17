@@ -13,6 +13,7 @@ from fairclock import anyio as fair_anyio
 from libpymux.protocol import Field, Packet
 from prompt_toolkit.data_structures import Size
 from session import once, over_connection
+from test_a_pane_asks_for_a_file import AskedClient
 from test_a_server_mirrors_a_server import (  # noqa: F401 (fixtures)
     shown_here,
     the_probe_does_not_leave_this_machine,
@@ -22,7 +23,6 @@ from test_the_link_comes_back import attached
 
 from pymux import log
 from pymux.answer import Answer, current_answer
-from pymux.client.terminal import TerminalClient
 from pymux.commands import handle_command
 
 LINES = "the first line\nthe second line\nthe last line\n"
@@ -80,14 +80,16 @@ async def test_a_client_over_ssh_answers_on_its_session(monkeypatch):
         assert await printed(it.pymux, "show-log -n 1 -t %s" % (connection.name,)) == ["the last line"]
 
 
-async def test_a_client_sends_its_machines_log():
+async def test_a_client_sends_its_machines_log(tmp_path):
     "The answer comes from the client process's own code, `TerminalClient`."
+    config = tmp_path / "pymux.conf"
+    config.write_text("")
     async with over_connection() as session:
         state, _ = await session.attach("far", Size(rows=24, columns=80))
         connection = state.client.connection
         far = connection.pipe_connection._peer
         assert far is not None
-        far.answers = TerminalClient.answers
+        far.answers = AskedClient(config).answers()
 
         got = await session.command("show-log -n 2 -t %s" % (connection.name,))
         await once(
