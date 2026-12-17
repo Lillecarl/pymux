@@ -1,15 +1,17 @@
 """
 Files a pane asks for on this machine: `pymux receive`. Lillecarl/pyterm#745.
 
-The client looks at the paths and its own settings off the loop. It
-sends what a grant or `upload-paths` lets pass, and asks the person
-about the rest, on the last row of the terminal.
+Each request arrives on a connection of its own (`UPLOAD_LABEL`). The
+client looks at the paths and its own settings off the loop. It sends
+what a grant or `upload-paths` lets pass, and asks the person about the
+rest, on the last row of the terminal. The server closes the connection
+to withdraw the request, which takes its question down.
 """
 
 from __future__ import annotations
 
 import contextlib
-import threading
+import secrets
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -18,6 +20,7 @@ from typing import TYPE_CHECKING
 
 import anyio
 from libpymux.protocol import Field, Message, Packet
+from libpymux.wire import encode_json
 from pyte import escape
 from pyte.parameters import EraseExtent
 from pyte.sequences.csi import csi
@@ -26,7 +29,8 @@ from pyte.sequences.rendition import Sgr, sgr
 from pymux.config import client_options_in, find_configs
 from pymux.graphics.graphics import RESTORE_CURSOR, SAVE_CURSOR
 
-from ..connection.uploads import NamesAsked, NamesListed
+from ..connection.uploads import NamesAsked, NamesListed, done_packet
+from ..pipes import base as pipes
 from ..pipes.calls import decode, encode
 from .uploads import (
     ESCAPE,
@@ -35,7 +39,6 @@ from .uploads import (
     Wanted,
     allowed,
     answer_of,
-    done_packet,
     inspect,
     listing,
     outcome_packets,
@@ -44,6 +47,7 @@ from .uploads import (
 )
 
 if TYPE_CHECKING:
+    from ..pipes.base import PipeConnection
     from .terminal import TerminalClient
 
 __all__ = ["BUSY", "SAID_NO", "Asking", "SendingFiles"]
@@ -88,15 +92,11 @@ class SendingFiles:
         #: server, so the grant is that server's.
         self.asking: Asking | None = None
         self.grant_until: float | None = None
-        #: Requests whose paths are being looked at, off the loop. One the
-        #: server withdraws meanwhile leaves, and is never asked about.
-        self.looking: set[str] = set()
         #: The clock a grant runs on.
         self.clock: Callable[[], float] = time.monotonic
 
     def connection_started(self) -> None:
         "A question about a request of the last connection has nobody to answer to."
-        self.looking.clear()
         if self.asking is not None:
             self.stop_asking()
 
@@ -106,28 +106,6 @@ class SendingFiles:
             return False
         self.asking.flags_after = flags
         return True
-
-    def off_the_loop[T](self, work: Callable[[], T], then: Callable[[T], None]) -> None:
-        """
-        Run `work`, which blocks, away from the loop that draws, and
-        `then` with its result. A client on a loop runs `then` on it.
-        The socket client has no loop, so `then` runs on the thread.
-        """
-        tasks = self.client.tasks
-        if tasks is not None:
-
-            async def on_the_loop() -> None:
-                result = await anyio.to_thread.run_sync(work)
-                with contextlib.suppress(BrokenPipeError):
-                    then(result)
-
-            tasks.start_soon(on_the_loop)
-            return
-
-        def on_a_thread() -> None:
-            then(work())
-
-        threading.Thread(target=on_a_thread, name="pymux-upload", daemon=True).start()
 
     def settings(self) -> UploadSettings:
         "What this client's own configuration file says. **It blocks.**"
@@ -139,28 +117,67 @@ class SendingFiles:
     def granted(self) -> bool:
         return self.grant_until is not None and self.clock() < self.grant_until
 
-    def asked(self, packet: Message) -> None:
+    async def serve(self, pipe: PipeConnection) -> None:
         """
-        A pane asks for files on this machine. Look at the paths and
-        the settings off the loop, then send or ask.
+        Answer the request on `pipe`, a connection of its own, until it
+        is answered or the server closes it. A close withdraws it: its
+        question comes down, and nothing is sent.
         """
-        request = str(packet.get(Field.REQUEST) or "")
-        paths = [str(path) for path in packet.get(Field.PATHS) or []]
-        pane = str(packet.get(Field.PANE) or "?")
+        # The question's name, for `withdrawn`.
+        request = secrets.token_hex(8)
+        try:
+            asked = await pipe.read()
+            async with anyio.create_task_group() as tasks:
+                tasks.start_soon(_until_closed, pipe, tasks.cancel_scope)
+                await self._answer(pipe, request, asked)
+                tasks.cancel_scope.cancel()
+        except pipes.BrokenPipeError:
+            pass
+        finally:
+            self.withdrawn(request)
+            pipe.close()
+
+    async def _answer(self, pipe: PipeConnection, request: str, asked: Message) -> None:
+        "Send what a grant or `upload-paths` lets pass, ask the person about the rest, and end with `upload-done`."
+        paths = [str(path) for path in asked.get(Field.PATHS) or []]
+        pane = str(asked.get(Field.PANE) or "?")
         if self.asking is not None:
-            self.client.send_packet(done_packet(request, BUSY))
+            await pipe.write(encode_json(done_packet(BUSY)))
             return
 
         def look() -> tuple[UploadSettings, list[Wanted]]:
             return self.settings(), inspect(paths, Path.home())
 
-        def then(found: tuple[UploadSettings, list[Wanted]]) -> None:
-            if request in self.looking:
-                self.looking.discard(request)
-                self.decide(request, pane, *found)
+        settings, wanted = await anyio.to_thread.run_sync(look)
+        if not (self.granted() or allowed(wanted, settings.roots)):
+            answer = await self._ask_person(request, pane, settings, wanted)
+            if answer is None or answer is Answer.NO:
+                await pipe.write(encode_json(done_packet(BUSY if answer is None else SAID_NO)))
+                return
+            if answer is Answer.GRANT:
+                self.grant(settings.grant_seconds)
+        for one in wanted:
+            for packet in await anyio.to_thread.run_sync(lambda one=one: list(outcome_packets(one))):
+                await pipe.write(encode_json(packet))
+        await pipe.write(encode_json(done_packet()))
 
-        self.looking.add(request)
-        self.off_the_loop(look, then)
+    async def _ask_person(
+        self, request: str, pane: str, settings: UploadSettings, wanted: list[Wanted]
+    ) -> Answer | None:
+        "The person's answer about `wanted`; None when another question shows."
+        _rows, columns = self.client.size()
+        text = question(pane, self.client.server_host(), wanted, settings.grant_seconds, Path.home(), columns)
+        answered = anyio.Event()
+        chosen: list[Answer] = []
+
+        def decided(answer: Answer) -> None:
+            chosen.append(answer)
+            answered.set()
+
+        if not self.ask(request, text, frozenset(Answer), decided):
+            return None
+        await answered.wait()
+        return chosen[0]
 
     async def answer_names(self, payload: bytes) -> bytes:
         "A completion of `pymux receive` asks what a directory here holds. Nobody is asked."
@@ -173,30 +190,9 @@ class SendingFiles:
         return encode(NamesListed(await anyio.to_thread.run_sync(look)))
 
     def withdrawn(self, request: str) -> None:
-        "The `pymux receive` that asked stopped waiting: ask nothing more about it."
-        self.looking.discard(request)
+        "The request stopped: take its question down, if it shows."
         if self.asking is not None and self.asking.request == request:
             self.stop_asking()
-
-    def decide(self, request: str, pane: str, settings: UploadSettings, wanted: list[Wanted]) -> None:
-        "Send what a grant or `upload-paths` lets pass, and ask the person about the rest."
-        client = self.client
-        if self.granted() or allowed(wanted, settings.roots):
-            self.send(request, wanted)
-            return
-        _rows, columns = client.size()
-        text = question(pane, client.server_host(), wanted, settings.grant_seconds, Path.home(), columns)
-
-        def decided(answer: Answer) -> None:
-            if answer is Answer.NO:
-                client.send_packet(done_packet(request, SAID_NO))
-                return
-            if answer is Answer.GRANT:
-                self.grant(settings.grant_seconds)
-            self.send(request, wanted)
-
-        if not self.ask(request, text, frozenset(Answer), decided):
-            client.send_packet(done_packet(request, BUSY))
 
     def grant(self, seconds: float) -> None:
         "Let the server read without asking, for `seconds`."
@@ -258,25 +254,10 @@ class SendingFiles:
             asking.decided(answer)
         return True
 
-    def send(self, request: str, wanted: list[Wanted]) -> None:
-        "Read each file off the loop, one at a time, and send it."
-        tasks = self.client.tasks
-        if tasks is not None:
-            tasks.start_soon(self._send_from_the_loop, request, wanted)
-            return
-        threading.Thread(target=self._send_here, args=(request, wanted), name="pymux-upload", daemon=True).start()
 
-    async def _send_from_the_loop(self, request: str, wanted: list[Wanted]) -> None:
-        with contextlib.suppress(BrokenPipeError):
-            for one in wanted:
-                packets = await anyio.to_thread.run_sync(lambda one=one: list(outcome_packets(request, one)))
-                for packet in packets:
-                    self.client.send_packet(packet)
-            self.client.send_packet(done_packet(request))
-
-    def _send_here(self, request: str, wanted: list[Wanted]) -> None:
-        with contextlib.suppress(BrokenPipeError):
-            for one in wanted:
-                for packet in outcome_packets(request, one):
-                    self.client.send_packet(packet)
-            self.client.send_packet(done_packet(request))
+async def _until_closed(pipe: PipeConnection, scope: anyio.CancelScope) -> None:
+    "Read `pipe` to its end, which is the server's close, and cancel `scope` then. The server sends nothing more."
+    with contextlib.suppress(pipes.BrokenPipeError):
+        while True:
+            await pipe.read()
+    scope.cancel()

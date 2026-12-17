@@ -40,7 +40,7 @@ from pyte.sequences.csi import ask_mode, csi
 from pyte.sequences.kitty_graphics import GRAPHICS_START, Action, Delete, GraphicsCommand, GraphicsKey, Quiet
 from pyte.sequences.kitty_keyboard import ask_flags, pop_flags, push_flags, set_flags
 from pywire.rpc import Calls
-from pywire.session import LossyChannel, SessionLost
+from pywire.session import Channel, LossyChannel, SessionLost
 
 from pymux.audio import SOUND_LABEL, SOUND_OUTBOX
 from pymux.config import client_options_in, find_configs
@@ -55,8 +55,10 @@ from pymux.utils import nonblocking
 from ..connection.client_io import DND_OFF, PASTE_EVENTS_OFF, PIXEL_MOUSE_OFF, REPORTS_OFF
 from ..connection.log_asks import answer_log
 from ..connection.packet_table import PacketTable
+from ..connection.uploads import UPLOAD_LABEL
 from ..pipes import base as pipes
 from ..pipes.calls import Method
+from ..pipes.channel import ChannelConnection
 from ..pipes.lossy import LossyPipe
 from .base import Client
 from .browsers import Browsers
@@ -273,7 +275,7 @@ class TerminalClient(Client):
     #: subclass that carries it sets it. Lillecarl/pyterm#659.
     audio: AudioClient | None = None
     #: The lossy channel the server carries sound and echoes on, while
-    #: one is open (`carry_sound`). Lillecarl/pyterm#1135.
+    #: one is open (`accept_channels`). Lillecarl/pyterm#1135.
     sound: LossyPipe | None = None
 
     #: Every real client answers the server's ping. The server drops a
@@ -752,11 +754,12 @@ class TerminalClient(Client):
         async with Calls.running(session, self.answers()):
             await anyio.sleep_forever()
 
-    async def carry_sound(self, session: Session) -> None:
+    async def accept_channels(self, session: Session) -> None:
         """
-        Take each sound channel the server opens on `session`, and close
-        any other channel, until the attachment ends. The newest one
-        carries what this side sends.
+        Take each channel the server opens on `session` until the
+        attachment ends: a sound channel, whose newest one carries what
+        this side sends, or a request for files (`SendingFiles.serve`).
+        Any other closes.
         """
         async with anyio.create_task_group() as tasks:
             while True:
@@ -767,6 +770,8 @@ class TerminalClient(Client):
                 if channel.label == SOUND_LABEL and isinstance(channel, LossyChannel) and self.audio is not None:
                     channel.hold(SOUND_OUTBOX)
                     tasks.start_soon(self._read_sound, LossyPipe(channel))
+                elif channel.label == UPLOAD_LABEL and type(channel) is Channel:
+                    tasks.start_soon(self.sending_files.serve, ChannelConnection(channel))
                 else:
                     channel.close()
 
@@ -836,14 +841,6 @@ class TerminalClient(Client):
             self._save(arrived)
         elif arrived is not None:
             self.send_packet({Field.CMD: Packet.FILE_SAVED, Field.MESSAGE: arrived})
-
-    @_PACKETS.handles(Packet.SEND_FILES)
-    def _on_send_files(self, packet: Message) -> None:
-        self.sending_files.asked(packet)
-
-    @_PACKETS.handles(Packet.FILES_WITHDRAWN)
-    def _on_files_withdrawn(self, packet: Message) -> None:
-        self.sending_files.withdrawn(str(packet.get(Field.REQUEST) or ""))
 
     @_PACKETS.handles(Packet.KITTY_TRANSFER)
     def _on_kitty_transfer(self, packet: Message) -> None:

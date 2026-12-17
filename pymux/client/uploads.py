@@ -40,7 +40,6 @@ __all__ = [
     "all_under",
     "allowed",
     "answer_of",
-    "done_packet",
     "expand",
     "fitted",
     "grant_answers",
@@ -343,30 +342,22 @@ def read(wanted: Wanted) -> bytes:
     return data
 
 
-def _refusal(request: str, asked: str, why: str) -> Message:
-    return {Field.CMD: Packet.UPLOAD, Field.REQUEST: request, Field.PATH: asked, Field.ERROR: why}
+def _refusal(asked: str, why: str) -> Message:
+    return {Field.CMD: Packet.UPLOAD, Field.PATH: asked, Field.ERROR: why}
 
 
-def outcome_packets(request: str, wanted: Wanted) -> Iterator[Message]:
+def outcome_packets(wanted: Wanted) -> Iterator[Message]:
     """
     The `upload` packets of one path: its parts, or why it is not sent.
     **It blocks**: the read happens before the first packet.
     """
     if wanted.refused is not None:
-        yield _refusal(request, wanted.asked, wanted.refused)
+        yield _refusal(wanted.asked, wanted.refused)
         return
     try:
         data = read(wanted)
     except NotSent as error:
-        yield _refusal(request, wanted.asked, str(error))
+        yield _refusal(wanted.asked, str(error))
         return
     for packet in file_packets(FinishedDownload(wanted.path.name, data, multipart=False)):
-        yield {**packet, Field.CMD: Packet.UPLOAD, Field.REQUEST: request, Field.PATH: wanted.asked}
-
-
-def done_packet(request: str, error: str | None = None) -> Message:
-    "The end of the answer to `request`, with `error` when none of it is sent."
-    packet: Message = {Field.CMD: Packet.UPLOAD_DONE, Field.REQUEST: request}
-    if error is not None:
-        packet[Field.ERROR] = error
-    return packet
+        yield {**packet, Field.CMD: Packet.UPLOAD, Field.PATH: wanted.asked}

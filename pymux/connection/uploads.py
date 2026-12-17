@@ -9,21 +9,26 @@ terminal, holds any grant, and reads its allow-list from its own
 configuration file: `pymux.client.uploads`. The server only asks, joins
 the parts the client sends, and writes each file into the directory the
 pane named, never over a file that is there.
+
+**Each request is a connection of its own** (`UPLOAD_LABEL`), beside the
+client's: the server's `send-files` first, then the client's `upload`
+parts and one `upload-done`. The server closes it to withdraw the
+request. A connection that ends with no `upload-done` means the client
+went.
 """
 
 from __future__ import annotations
 
-import math
-import secrets
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncIterator, Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import anyio
 import msgspec
 from libpymux.protocol import Field, Message, Packet
+from libpymux.wire import encode_json
 from pywire.rpc import CallFailed
 
 from ..files import ArrivingFiles, Whole, save
@@ -31,17 +36,27 @@ from ..pipes.base import BrokenPipeError
 from ..pipes.calls import Method, decode, encode
 
 if TYPE_CHECKING:
+    from ..pipes.base import PipeConnection
     from ..pipes.calls import Calling
 
 __all__ = [
     "LIST_SECONDS",
+    "UPLOAD_LABEL",
+    "WENT",
     "NamesAsked",
     "NamesListed",
     "Upload",
     "ask_names",
+    "done_packet",
     "receive_into",
     "send_files_packet",
 ]
+
+#: The label of the connection that carries one request.
+UPLOAD_LABEL: Final = "pymux.upload"
+
+#: Why nothing more arrives, when the client's connection ended first.
+WENT: Final = "the client went before it answered"
 
 #: How long a completion waits for the client's listing. A shell holds
 #: the Tab until it ends.
@@ -73,56 +88,83 @@ type _Outcome = _Arrived | _NotSent | _Ended
 
 class Upload:
     """
-    One request, from `send-files` to `upload-done`.
-
-    The client's packets arrive on its own connection, and the command
-    that waits is another one, so the two meet in the stream here. It
-    has no bound: a file is held whole until the command has written it.
+    One request, on its own connection to the client (`UPLOAD_LABEL`).
+    `receive_into` reads it. It has no bound: a file is held whole until
+    the command has written it.
     """
 
-    def __init__(self, paths: list[str], request: str | None = None) -> None:
-        self.request = request or secrets.token_hex(8)
+    def __init__(self, paths: list[str], pipe: PipeConnection | None = None) -> None:
         self.paths = paths
-        self._parts = ArrivingFiles()
-        self._send, self.outcomes = anyio.create_memory_object_stream[_Outcome](math.inf)
-        #: The client said it sent all it will, or it went.
-        self.ended = False
+        #: None when the client could not be asked.
+        self.pipe = pipe
+        #: Why nothing more arrives, once something here ended it.
+        self.gone: str | None = None
 
-    def packet(self, pane: str) -> Message:
-        "The `send-files` packet that asks the client."
-        return send_files_packet(self.request, self.paths, pane)
+    async def open(self, far: PipeConnection, ask: Message) -> None:
+        "Open the request's connection beside `far`, and send it `ask`, the `send-files` packet."
+        try:
+            self.pipe = await far.open_beside(UPLOAD_LABEL)
+            await self.pipe.write(encode_json(ask))
+        except BrokenPipeError:
+            self.end(WENT)
 
-    def take(self, packet: Mapping[str, object]) -> None:
-        "One `upload` or `upload-done` packet of this request."
-        error = packet.get(Field.ERROR)
-        if packet.get(Field.CMD) == Packet.UPLOAD_DONE:
-            self.end(str(error) if error else None)
-            return
-        asked = str(packet.get(Field.PATH) or "")
-        if error:
-            self._put(_NotSent(asked, str(error)))
-            return
-        arrived = self._parts.receive(packet)
-        if isinstance(arrived, Whole):
-            self._put(_Arrived(asked, arrived))
-        elif arrived is not None:
-            self._put(_NotSent(asked, arrived))
+    def end(self, why: str) -> None:
+        "Nothing more arrives, for `why`: the client went."
+        if self.gone is None:
+            self.gone = why
+        self.close()
 
-    def end(self, why: str | None) -> None:
-        "Nothing more arrives: the client said so, or it went."
-        self.ended = True
-        self._put(_Ended(why))
-        self._send.close()
+    def close(self) -> None:
+        "Withdraw the request: its question comes down, and a later answer sends nothing."
+        if self.pipe is not None:
+            self.pipe.close()
 
-    def _put(self, outcome: _Outcome) -> None:
-        # A part after the end, or after the command stopped waiting.
-        with suppress(anyio.ClosedResourceError, anyio.BrokenResourceError):
-            self._send.send_nowait(outcome)
+    async def outcomes(self) -> AsyncIterator[_Outcome]:
+        "What arrives: `_Ended` comes last, after the client's `upload-done` or the end of the connection."
+        parts = ArrivingFiles()
+        while self.pipe is not None and self.gone is None:
+            try:
+                packet = await self.pipe.read()
+            except BrokenPipeError:
+                break
+            error = packet.get(Field.ERROR)
+            if packet.get(Field.CMD) == Packet.UPLOAD_DONE:
+                yield _Ended(str(error) if error else None)
+                return
+            if packet.get(Field.CMD) != Packet.UPLOAD:
+                continue
+            asked = str(packet.get(Field.PATH) or "")
+            if error:
+                yield _NotSent(asked, str(error))
+                continue
+            arrived = parts.receive(packet)
+            if isinstance(arrived, Whole):
+                yield _Arrived(asked, arrived)
+            elif arrived is not None:
+                yield _NotSent(asked, arrived)
+        yield _Ended(self.gone or WENT)
 
 
-def send_files_packet(request: str, paths: list[str], pane: str) -> Message:
-    "The `send-files` packet that asks a client for `paths`, for `pymux receive` in `pane`."
-    return {Field.CMD: Packet.SEND_FILES, Field.REQUEST: request, Field.PATHS: paths, Field.PANE: pane}
+def send_files_packet(paths: list[str], pane: str | None = None, pane_id: int | None = None) -> Message:
+    """
+    The `send-files` packet that asks for `paths`, for `pymux receive` in
+    `pane`, as the client names it, or in the mirrored pane `pane_id`, as
+    an owner asks a peer.
+    """
+    packet: Message = {Field.CMD: Packet.SEND_FILES, Field.PATHS: paths}
+    if pane is not None:
+        packet[Field.PANE] = pane
+    if pane_id is not None:
+        packet[Field.PANE_ID] = pane_id
+    return packet
+
+
+def done_packet(error: str | None = None) -> Message:
+    "The end of the answer to a request, with `error` when none of it is sent."
+    packet: Message = {Field.CMD: Packet.UPLOAD_DONE}
+    if error is not None:
+        packet[Field.ERROR] = error
+    return packet
 
 
 class NamesAsked(msgspec.Struct, frozen=True):
@@ -157,24 +199,23 @@ async def receive_into(upload: Upload, directory: Path, say: Callable[[str], Non
     """
     waiting: list[str] = list(upload.paths)
     failed: list[str] = []
-    with upload.outcomes:
-        async for outcome in upload.outcomes:
-            if isinstance(outcome, _Ended):
-                if outcome.why is not None:
-                    failed.extend("%s: %s" % (asked, outcome.why) for asked in waiting)
-                    waiting = []
-                break
-            if outcome.asked not in waiting:
-                continue
-            waiting.remove(outcome.asked)
-            if isinstance(outcome, _NotSent):
-                failed.append("%s: %s" % (outcome.asked, outcome.why))
-                continue
-            try:
-                path = await anyio.to_thread.run_sync(save, directory, outcome.whole.name, outcome.whole.data)
-            except OSError as error:
-                failed.append("%s: %s" % (outcome.asked, error))
-                continue
-            say("Saved %s." % (path,))
+    async for outcome in upload.outcomes():
+        if isinstance(outcome, _Ended):
+            if outcome.why is not None:
+                failed.extend("%s: %s" % (asked, outcome.why) for asked in waiting)
+                waiting = []
+            continue
+        if outcome.asked not in waiting:
+            continue
+        waiting.remove(outcome.asked)
+        if isinstance(outcome, _NotSent):
+            failed.append("%s: %s" % (outcome.asked, outcome.why))
+            continue
+        try:
+            path = await anyio.to_thread.run_sync(save, directory, outcome.whole.name, outcome.whole.data)
+        except OSError as error:
+            failed.append("%s: %s" % (outcome.asked, error))
+            continue
+        say("Saved %s." % (path,))
     failed.extend("%s: %s" % (asked, NO_ANSWER) for asked in waiting)
     return failed

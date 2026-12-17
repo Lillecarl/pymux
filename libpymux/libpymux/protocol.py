@@ -278,12 +278,14 @@ class Packet(StrEnum):
     # "I saved the file of `file`", or why not, under `message`.
     # Lillecarl/pyterm#745.
     FILE_SAVED = "file-saved"
-    # One part of a file that `send-files` asked for, in the fields of
-    # `file` plus `request` and the `path` it answers; or, with `error`
-    # and no `data`, why that path is not sent.
+    # On a request's own connection (`pymux.upload`), after `send-files`:
+    # one part of a file it asked for, in the fields of `file` plus the
+    # `path` it answers; or, with `error` and no `data`, why that path
+    # is not sent.
     UPLOAD = "upload"
-    # "Nothing more comes for `request`", with `error` when the person
-    # refused all of it.
+    # The last packet on a request's connection: "nothing more comes",
+    # with `error` when the person refused all of it. A connection that
+    # ends with none means the client went.
     UPLOAD_DONE = "upload-done"
     # "Draw my terminal again from nothing": the client drew over the
     # frame, for a question of its own.
@@ -345,13 +347,15 @@ class Packet(StrEnum):
     # `transfer` the parts share, and `last` on the final part. Base64,
     # because a JSON connection carries no bytes. Lillecarl/pyterm#745.
     FILE = "file"
-    # "Send these files from the person's machine": `pymux receive` in
-    # the pane `pane` asked, under the id `request`, for `paths`. The
-    # client asks the person first. Lillecarl/pyterm#745.
+    # The first packet on a connection the server opens beside the
+    # client's, labelled `pymux.upload`, one for each request: "send
+    # these files from the person's machine". `pymux receive` in the
+    # pane `pane` asked for `paths`; an owner asking a peer names the
+    # mirrored pane as `pane_id` instead. The client asks the person
+    # first. The server closes the connection when nobody waits any
+    # more, and the client takes its question down. Lillecarl/pyterm#745,
+    # Lillecarl/pyterm#949.
     SEND_FILES = "send-files"
-    # "Nobody waits for `request` any more": the `pymux receive` that
-    # asked was stopped. The client takes its question down.
-    FILES_WITHDRAWN = "files-withdrawn"
     # Either side: one command of kitty's file transfer, OSC 5113, as it
     # stands after `5113;`, under `data`. The server sends what the
     # program in the pane `pane` said, and the client answers as the
@@ -519,14 +523,6 @@ class Packet(StrEnum):
     # the key goes to as `mirror-clipboard-image`. Lillecarl/pyterm#958.
     CLIPBOARD_IMAGE = "clipboard-image"
     MIRROR_CLIPBOARD_IMAGE = "mirror-clipboard-image"
-    # Owner to peer: `send-files` for a person who attaches through the
-    # peer, with the owner's `request` and `pane_id`; and
-    # `files-withdrawn` when `pymux receive` stops waiting. Peer to
-    # owner: each `upload` and `upload-done` of the peer's client, whole
-    # under `data`. Lillecarl/pyterm#949.
-    MIRROR_SEND_FILES = "mirror-send-files"
-    MIRROR_FILES_WITHDRAWN = "mirror-files-withdrawn"
-    PEER_UPLOAD = "peer-upload"
     # Owner to peer: a polkit request under `request`, whole, each time
     # it changes; `polkit-done` when it ends. Peer to owner: what the
     # person did, `reply` with the answer as `data`; and `polkit-answerers`,

@@ -22,6 +22,7 @@ import signal
 import socket
 import sys
 
+import anyio
 import pytest
 
 from pymux.client.memory import MemoryClient
@@ -150,6 +151,10 @@ class FakeConnection:
 
     async def read(self):
         raise self.error
+
+    async def accept_beside(self):
+        "The server opens nothing beside it."
+        await anyio.sleep_forever()
 
     def write_nowait(self, data):
         pass

@@ -1222,33 +1222,32 @@ async def test_receive_there_asks_the_person_who_attaches_here(two_servers, tmp_
     Lillecarl/pyterm#949.
     """
     from libpymux.objects import Server
+    from libpymux.wire import encode_json
     from test_a_pane_asks_for_a_file import parts_of
 
     from pymux.connection.files import Files
+    from pymux.connection.uploads import UPLOAD_LABEL, done_packet
+    from pymux.pipes.memory import connect_in_memory
 
     owner, peer, client = two_servers
     there, _here = await shown_here(owner, peer, client)
-    asked: list[dict] = []
     client.client.sends_files = True
     client.client.files = Files(client.client)
-    client.client.connection.send_packet = asked.append
+    client.client.connection.pipe_connection, person = connect_in_memory()
 
     source = tmp_path / "report.txt"
     source.write_bytes(b"from the person's machine")
     into = tmp_path / "into"
     into.mkdir()
 
-    def send_files() -> dict | None:
-        return next((packet for packet in asked if packet[Field.CMD] == Packet.SEND_FILES), None)
-
     async def the_person() -> None:
-        await until(lambda: send_files() is not None, "the client here is asked", seen=lambda: asked)
-        packet = send_files()
-        assert packet is not None and packet[Field.PATHS] == ["~/report.txt"]
-        request = packet[Field.REQUEST]
-        for part in parts_of(request, source, "~/report.txt"):
-            client.client.files.took_part(part)
-        client.client.files.took_part({Field.CMD: Packet.UPLOAD_DONE, Field.REQUEST: request})
+        label, pipe = await person.accept_beside()
+        assert label == UPLOAD_LABEL
+        packet = await pipe.read()
+        assert packet[Field.CMD] == Packet.SEND_FILES and packet[Field.PATHS] == ["~/report.txt"]
+        for part in [*parts_of(source, "~/report.txt"), done_packet()]:
+            await pipe.write(encode_json(part))
+        pipe.close()
 
     with fair_anyio.fail_after(10):
         async with anyio.create_task_group() as tasks:
@@ -1259,6 +1258,34 @@ async def test_receive_there_asks_the_person_who_attaches_here(two_servers, tmp_
     assert said.exit_code == 0, said
     assert (into / "report.txt").read_bytes() == b"from the person's machine"
     assert not peer.peers.by_address[owner.socket_name].relays.held
+
+
+async def test_a_receive_there_that_stops_withdraws_the_question_here(two_servers):
+    "The owner closes the request's connection, and the peer closes the one to its client. Lillecarl/pyterm#1135."
+    from pymux.connection.files import Files
+    from pymux.connection.uploads import UPLOAD_LABEL
+    from pymux.pipes.base import BrokenPipeError
+    from pymux.pipes.memory import connect_in_memory
+
+    owner, peer, client = two_servers
+    there, _here = await shown_here(owner, peer, client)
+    client.client.sends_files = True
+    client.client.files = Files(client.client)
+    client.client.connection.pipe_connection, person = connect_in_memory()
+    (link,) = owner.peer_links()
+    sender = link.files.sender(there)
+    with fair_anyio.fail_after(10):
+        upload = await sender.ask_for(["~/report.txt"], "%1")
+        label, pipe = await person.accept_beside()
+        assert label == UPLOAD_LABEL
+        assert (await pipe.read())[Field.PATHS] == ["~/report.txt"]
+        sender.stop_waiting(upload)
+        with pytest.raises(BrokenPipeError):
+            await pipe.read()
+        await until(
+            lambda: not peer.peers.by_address[owner.socket_name].relays.held and not client.client.files.uploads,
+            "the peer lets the request go",
+        )
 
 
 async def test_a_completion_of_receive_there_lists_the_directory_of_the_person_here(two_servers):

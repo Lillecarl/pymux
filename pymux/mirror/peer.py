@@ -50,7 +50,7 @@ from ..client.relink import Relink, Restarting, Wait
 from ..client.ssh_requests import added, forward_in, forwards_packet, removed
 from ..commands import CommandException
 from ..connection.log_asks import answer_log
-from ..connection.uploads import NamesAsked, NamesListed
+from ..connection.uploads import UPLOAD_LABEL, NamesAsked, NamesListed
 from ..core.forwarding import Direction, Forward, question
 from ..enums import Clipboard, Woke
 from ..graphics.kitty_frames import decoders
@@ -519,7 +519,7 @@ class Peer:
         #: The calls this side makes of the owner, over the current connection.
         self.caller = Caller(None)
         #: The owner's `pymux receive` requests that a client here answers. Lillecarl/pyterm#949.
-        self.relays = Relays(pymux, self.send)
+        self.relays = Relays(pymux, lambda pane_id: self.tree.panes.get(pane_id))
         #: The ports the owner asked this side to forward, on the SSH
         #: connection of the link, as an SSH client holds its own.
         #: Lillecarl/pyterm#976.
@@ -980,12 +980,18 @@ class Peer:
         reading.cancel()
 
     async def _accept_panes(self, stream: PeerStream, tasks: anyio.abc.TaskGroup) -> None:
-        "Read each connection the owner opens beside the link: a mirror's (`MirrorSource.run`), or the tree's."
+        """
+        Read each connection the owner opens beside the link: a mirror's
+        (`MirrorSource.run`), the tree's, or a request for the files of
+        the person here (`Relays`).
+        """
         with suppress(SessionLost, anyio.EndOfStream):
             while True:
                 channel = await stream.stream.session.accept()
                 if channel.label == PANE_LABEL and type(channel) is Channel:
                     tasks.start_soon(self._read_pane, ChannelConnection(channel))
+                elif channel.label == UPLOAD_LABEL and type(channel) is Channel:
+                    tasks.start_soon(self.relays.relay, ChannelConnection(channel))
                 elif channel.label == TREE_LABEL and type(channel) is KeyedChannel:
                     tasks.start_soon(self._read_tree, ChannelKeyed(channel))
                 else:
@@ -1174,12 +1180,6 @@ class Peer:
                     str(packet.get(Field.DATA, "")),
                     acts=bool(packet.get(Field.ACTS, True)),
                 )
-            return
-        if packet.get(Field.CMD) == Packet.MIRROR_SEND_FILES:
-            self.relays.send_files(self.tree.panes.get(pane_id) if isinstance(pane_id, int) else None, packet)
-            return
-        if packet.get(Field.CMD) == Packet.MIRROR_FILES_WITHDRAWN:
-            self.relays.withdrawn(packet)
             return
         if packet.get(Field.CMD) == Packet.MIRROR_PROGRAM_STATUS:
             pane = self.tree.panes.get(pane_id) if isinstance(pane_id, int) else None
