@@ -78,7 +78,11 @@ class CommandClient(Client):
                     )
                 )
                 with anyio.move_on_after(timeout) as waited:
-                    while True:
+                    # The exit code is the last word, so the read ends with it:
+                    # after `upgrade-server` the old server execs before it
+                    # closes, and the next build ends the connection only once
+                    # it serves. Lillecarl/pyterm#1135.
+                    while exit_code is None:
                         try:
                             data = await stream.receive()
                         except anyio.EndOfStream:

@@ -178,17 +178,22 @@ async def upgrade(pymux: Pymux, command: list[str], close_windows: bool = False)
         # Before the exec, which closes the connection: a client that
         # reads no answer says so and fails. Lillecarl/pyterm#608.
         await _answer_the_caller(pymux)
-        # The sessions go on in the new build, but what the clients had
-        # not read yet would be resent there on connections that end:
-        # the notices and the answer.
-        await pymux.serving.deliver()
+        # Shielded: a caller that read its answer leaves, and the command
+        # runs in its connection's scope. `deliver` is bounded.
+        with anyio.CancelScope(shield=True):
+            # The sessions go on in the new build, but what the clients had
+            # not read yet would be resent there on connections that end:
+            # the notices and the answer.
+            await pymux.serving.deliver()
         step("caller answered")
         # The last thing before the exec, with no `await` between: a
         # message the sessions take after it is lost.
         handed_over, handed = pymux.serving.hand_over(), True
         _write_private(sessions_of(path), handed_over)
         _exec([*command, *log_arguments(), RESUME, str(path)], carried(pymux))
-    except BaseException:
+    except BaseException as error:
+        # The caller may have been told it worked already: this is where it reads why not.
+        logger.warning("The upgrade stopped, and this build serves on: %r", error, exc_info=error)
         written.abandon()
         path.unlink(missing_ok=True)
         sessions_of(path).unlink(missing_ok=True)
