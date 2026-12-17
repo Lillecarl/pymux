@@ -774,9 +774,43 @@ async def test_a_failure_that_does_not_come_back_is_told_as_itself(monkeypatch, 
     assert "cannot reach the server on 127.0.0.1: Permission denied" in capsys.readouterr().err
 
 
+async def _restart(pymux: Pymux, keeping_sessions: bool) -> None:
+    """
+    What the exec of a restart does to the sessions here, once the
+    clients read what they were told: the sessions end, and the next
+    server serves on what an upgrade handed over, or nothing.
+    """
+    await pymux.serving.deliver()
+    handed_over = pymux.serving.hand_over()
+    pymux.serving.take_back(handed_over if keeping_sessions else None)
+
+
+async def test_a_server_that_upgrades_is_reached_again_on_the_same_session(monkeypatch):
+    """
+    The next server serves the session on and ends the connection: the
+    client attaches again beside it, over the same SSH connection.
+    Lillecarl/pyterm#1135.
+    """
+    async with attached(monkeypatch) as it:
+        await it.until(lambda: len(it.pymux.connections) == 1, "the first attach")
+        await it.until(lambda: ALTERNATE_SCREEN in it.terminal.said, "the first frame")
+        (old,) = it.pymux.connections
+        session = it.client._last_session
+
+        await old.say_restarting(5.0, "pymux is being upgraded.")
+        await _restart(it.pymux, keeping_sessions=True)
+
+        await it.until(lambda: len(it.pymux.connections) == 1 and old not in it.pymux.connections, "the attach again")
+        assert it.client._last_session == session, "the client dialed a new session"
+
+        for connection in list(it.pymux.connections):
+            connection.detach_and_close()
+        await it.wait_for_attach(10)
+
+
 async def test_a_server_that_restarts_is_reached_again(monkeypatch):
     """
-    An upgrade says `restarting` and then the old server's channel ends
+    A restart says `restarting` and then the old server's channel ends
     cleanly. That is not a detach: the next server takes the socket
     over, and the client goes back to it. Lillecarl/pyterm#411.
     """
@@ -787,6 +821,7 @@ async def test_a_server_that_restarts_is_reached_again(monkeypatch):
         for connection in list(it.pymux.connections):
             await connection.say_restarting(5.0, "pymux is being upgraded.")
             connection.close_connection()
+        await _restart(it.pymux, keeping_sessions=False)
 
         await it.until(lambda: "pymux is being upgraded." in it.terminal.said, "the restarting screen")
         it.terminal.type("\r")
@@ -830,6 +865,7 @@ async def test_a_restarting_server_s_refusals_are_waited_out(monkeypatch):
             await connection.say_restarting(5.0, "pymux is being upgraded.")
             dropped.append(connection.closed)
             connection.close_connection()
+        await _restart(it.pymux, keeping_sessions=False)
 
         # What the client left with says which way the notice was lost:
         # an EXIT from the server, or nothing. Lillecarl/pyterm#768.

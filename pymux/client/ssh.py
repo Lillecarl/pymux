@@ -63,7 +63,7 @@ from .command import NO_ANSWER
 from .defaults import is_ssh_url as is_ssh_url
 from .forwards import Forwards
 from .reconnect import why
-from .relink import Relink, Restarting, TerminalWaiting
+from .relink import COUNTDOWN_STEP, Relink, Restarting, TerminalWaiting, Wait
 from .sender import Sender
 from .ssh_requests import (
     browser_asked,
@@ -397,6 +397,9 @@ class SshClient(TerminalClient):
         #: `_attached` to say once it has a client to say it to.
         #: Lillecarl/pyterm#444.
         self._forwards_moved = ""
+        #: How many carriers the session had run over when the server said
+        #: it restarts: a later one is the next server's.
+        self._carriers_at_notice: int | None = None
         #: The link while it is gone. Lambdas, so a test that replaces
         #: `connect` is the one dialled. Lillecarl/pyterm#258.
         self.relink: Relink[Link] = Relink(
@@ -568,28 +571,48 @@ class SshClient(TerminalClient):
         cannot = None
 
         async def hold_one(link: Link) -> Exception | None:
-            connection, stream = link
-            lost = await self._attached(connection, stream, stdin_fd, detach_other_clients, color_depth)
-            if self.restart_wait is not None:
-                # The server said it is restarting, then the session
-                # ended: the next server knows it not. The next one takes
-                # over the socket, so this is a link to open again and not
-                # a detach. The old server's images go: the next one knows
-                # none of them. Lillecarl/pyterm#411.
-                until = anyio.current_time() + self.restart_wait
-                self.restart_wait = None
-                if self.placed_images:
-                    os.write(sys.stdout.fileno(), DELETE_EVERY_IMAGE)
-                    self.placed_images = False
-                lost = Restarting(self.restart_why, until)
-            if self.hang_up_asked:
-                # `attach -x` on another terminal told this client to
-                # leave. The link going while that packet was on its way
-                # is still the end of this attachment: coming back would
-                # be coming back uninvited. Lillecarl/pyterm#349.
-                return None
-            # None is the server closing the connection: a detach.
-            return lost
+            connection, first = link
+            stream = first
+            try:
+                while True:
+                    lost = await self._attached(connection, stream, stdin_fd, detach_other_clients, color_depth)
+                    if self.restart_wait is not None:
+                        # The server said it is restarting. The old
+                        # server's images go: the next one knows none of
+                        # them. Lillecarl/pyterm#411.
+                        until = anyio.current_time() + self.restart_wait
+                        self.restart_wait = None
+                        if self.placed_images:
+                            os.write(sys.stdout.fileno(), DELETE_EVERY_IMAGE)
+                            self.placed_images = False
+                        if lost is None:
+                            kept = await self._next_on_the_session(stream, until)
+                            if kept is Wait.LEAVE:
+                                return None
+                            if kept is not None:
+                                stream = kept
+                                self._forwards_moved = await self.forwards.reopen(connection)
+                                continue
+                        # The session ended: the next server knows it
+                        # not. The next one takes over the socket, so this
+                        # is a link to open again and not a detach.
+                        lost = Restarting(self.restart_why, until)
+                    if self.hang_up_asked:
+                        # `attach -x` on another terminal told this client to
+                        # leave. The link going while that packet was on its way
+                        # is still the end of this attachment: coming back would
+                        # be coming back uninvited. Lillecarl/pyterm#349.
+                        return None
+                    # None is the server closing the connection: a detach.
+                    return lost
+            finally:
+                with anyio.move_on_after(CLOSE_SECONDS, shield=True):
+                    await stream.aclose()
+                    # The first stream holds the session: its close ends it.
+                    await first.aclose()
+                connection.close()
+                with anyio.move_on_after(CLOSE_SECONDS, shield=True):
+                    await connection.wait_closed()
 
         with raw_mode(stdin_fd):
             try:
@@ -626,6 +649,7 @@ class SshClient(TerminalClient):
         the packets are awaited and one thread cannot do both.
         """
         lost = None
+        self._carriers_at_notice = None
 
         async with anyio.create_task_group() as tasks:
 
@@ -714,6 +738,8 @@ class SshClient(TerminalClient):
                         continue
 
                     self._process(packet)
+                    if self.restart_wait is not None and self._carriers_at_notice is None:
+                        self._carriers_at_notice = stream.session.carriers
             except Exception as error:
                 lost = error
             finally:
@@ -736,13 +762,46 @@ class SshClient(TerminalClient):
                 self.browsers.stop_all()
                 if self.audio is not None:
                     self.audio.close()
-                with anyio.move_on_after(CLOSE_SECONDS, shield=True):
-                    await stream.aclose()
-                connection.close()
-                with anyio.move_on_after(CLOSE_SECONDS, shield=True):
-                    await connection.wait_closed()
 
         return lost
+
+    async def _next_on_the_session(self, stream: ChannelStream, until: float) -> ChannelStream | Wait | None:
+        """
+        The next connection on the session a restarting server ended this
+        one on, once the next server serves the session on: a carrier
+        newer than the one the notice came on says so. None when the
+        session is lost, or the next server takes longer than `until`;
+        `Wait.LEAVE` when the person left. Lillecarl/pyterm#1135.
+        """
+        marker = self._carriers_at_notice
+        if marker is None:
+            return None
+        # This side's end too, for the session to let the connection go.
+        await stream.send_eof()
+        waiting = self.relink.waiting
+        waiting.show(self.restart_why, max(0.0, until - anyio.current_time()), None, True)
+        kept: ChannelStream | Wait | None = None
+        try:
+            with anyio.move_on_after(until - anyio.current_time()):
+                async with anyio.create_task_group() as race:
+
+                    async def leave_when_asked() -> None:
+                        nonlocal kept
+                        # A key but q is a person who wants a new link now.
+                        while (answer := await waiting.wait(COUNTDOWN_STEP)) is Wait.ON:
+                            pass
+                        if answer is Wait.LEAVE:
+                            kept = Wait.LEAVE
+                        race.cancel_scope.cancel()
+
+                    race.start_soon(leave_when_asked)
+                    with contextlib.suppress(SessionLost, anyio.BrokenResourceError):
+                        await stream.session.wait_for_carrier(marker + 1)
+                        kept = await stream.beside()
+                    race.cancel_scope.cancel()
+        finally:
+            waiting.done()
+        return kept
 
     def _send_from_a_thread(self, packet: Message) -> None:
         """
