@@ -175,6 +175,15 @@ def test_every_command_gets_an_object_of_its_own(shm):
     assert all(len(name) <= SHM_NAME_MAX for name in names)
 
 
+def test_a_carrier_still_open_takes_no_name_from_the_next():
+    first, second = ShmCarrier(), ShmCarrier()
+    try:
+        assert first.write(RED) != second.write(RED)
+    finally:
+        first.close()
+        second.close()
+
+
 def test_close_unlinks_what_kitty_never_read():
     carrier = ShmCarrier()
     name = carrier.write(RED)
