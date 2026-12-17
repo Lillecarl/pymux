@@ -675,6 +675,19 @@ async def test_a_dropped_link_shows_a_notice_and_comes_back(monkeypatch):
         await it.wait_for_attach(10)
 
 
+async def test_a_detach_over_ssh_unlinks_the_shared_memory_the_terminal_never_read(monkeypatch):
+    "The probe of each connection is an object in /dev/shm, which outlives the client unless it unlinks it."
+    async with attached(monkeypatch) as it:
+        await it.until(lambda: ALTERNATE_SCREEN in it.terminal.said, "the first frame")
+        carrier = it.client._shm
+        assert carrier is not None and carrier._made, "the client made its probe"
+        made = list(carrier._made)
+        for connection in list(it.pymux.connections):
+            connection.detach_and_close()
+        await it.wait_for_attach(10)
+    assert not [name for name in made if Path("/dev/shm", name).exists()]
+
+
 async def test_a_machine_that_slept_comes_back_without_waiting(monkeypatch):
     """
     The whole of Lillecarl/pyterm#447, on the real stack.

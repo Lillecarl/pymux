@@ -73,7 +73,7 @@ from .ssh_requests import (
     reap_forwards,
     report_forwards,
 )
-from .terminal import DELETE_EVERY_IMAGE, TerminalClient, drain_replies, keyboard_readable
+from .terminal import DELETE_EVERY_IMAGE, TerminalClient, keyboard_readable
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -623,10 +623,8 @@ class SshClient(TerminalClient):
                 await self.relink.hold(link, hold_one)
             except Exception as error:
                 cannot = error
-
-            self._reset_terminal()
-            with contextlib.suppress(Exception):
-                drain_replies(stdin_fd, self.write_terminal)
+            finally:
+                self._leave_the_terminal()
 
         if cannot is not None:
             sys.stderr.write("pymux cannot reach the server on %s: %s\n" % (self.target.host, why(cannot)))
