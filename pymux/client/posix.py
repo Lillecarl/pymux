@@ -6,11 +6,11 @@ import signal
 import socket
 import sys
 import threading
-import time
-from select import select
 from typing import TYPE_CHECKING, override
 
-from libpymux.protocol import READ_SIZE, Message
+import anyio
+import anyio.abc
+from libpymux.protocol import READ_SIZE, Field, Message, Packet
 from libpymux.sockets import servers_newest_first
 from libpymux.wire import PacketReader
 from prompt_toolkit.input.vt100 import raw_mode
@@ -28,10 +28,6 @@ if TYPE_CHECKING:
 #: How often a client waiting for a restarted server tries the socket,
 #: in seconds.
 RETRY_EVERY = 0.1
-
-#: How often the client looks whether a browser it started ended, in
-#: seconds. Lillecarl/pyterm#655.
-BROWSER_POLL = 1.0
 
 __all__ = [
     "PosixClient",
@@ -65,8 +61,15 @@ class PosixClient(TerminalClient):
 
     @override
     def attach(self, detach_other_clients: bool = False, color_depth: ColorDepth | None = None) -> None:
+        anyio.run(self._attach, detach_other_clients, color_depth)
+
+    async def _attach(self, detach_other_clients: bool, color_depth: ColorDepth | None) -> None:
         """
-        Attach client user interface.
+        Attach the user interface, and return when the server closes the
+        socket or the person's input side ends.
+
+        The same shape as `client/memory.py` and `client/ssh.py`: the
+        socket and the keyboard are read through the loop.
         """
 
         def winch_handler(signum: int, frame: FrameType | None) -> None:
@@ -74,71 +77,88 @@ class PosixClient(TerminalClient):
 
         # Before `start-gui`, which carries the size: SIGWINCH is ignored
         # until a handler takes it, so a resize between the two was lost
-        # for good, and the pane kept the old size. Lillecarl/pyterm#613.
+        # for good, and the pane kept the old size. A task that opened a
+        # signal receiver would take it only once the loop first turned.
+        # Lillecarl/pyterm#613.
         signal.signal(signal.SIGWINCH, winch_handler)
 
-        with raw_mode(sys.stdin.fileno()):
-            # Inside raw mode: `start-gui` asks the terminal what it
-            # does, and in cooked mode the driver echoes the answers onto
-            # the screen the person goes back to. Lillecarl/pyterm#1098.
-            self._start_gui(detach_other_clients, color_depth)
-            reader = PacketReader()
-
-            stdin_fd = sys.stdin.fileno()
-
+        stdin_fd = sys.stdin.fileno()
+        with raw_mode(stdin_fd):
             try:
-                while True:
-                    socket_fd = self.socket.fileno()
-                    # A browser that ends says nothing on either fd, so
-                    # the loop looks once a second while one runs.
-                    readers = [socket_fd] if self.input_held else [stdin_fd, socket_fd]
-                    r, _, _ = select(readers, (), (), BROWSER_POLL if self.browsers.held else None)
-                    self.browsers.reap()
-
-                    if socket_fd in r:
-                        # Received packet from server.
-                        try:
-                            data = self.socket.recv(READ_SIZE)
-                        except OSError:
-                            # Connection lost. (E.g. the server process
-                            # died.) Same as end of file.
-                            data = b""
-
-                        if data == b"":
-                            # End of file. A server that said it is
-                            # restarting is waited for; any other is
-                            # gone, and the way out through the
-                            # `finally` puts the terminal back -- once,
-                            # whatever ended the loop. Lillecarl/pyterm#406.
-                            if self.restart_wait is not None and self._wait_for_the_next_server(stdin_fd):
-                                reader = PacketReader()
-                                if self.audio is not None:
-                                    self.audio.close()
-                                self._start_gui(detach_other_clients, color_depth)
-                                continue
-                            return
-                        for packet in reader.feed(data):
-                            self._process(packet)
-
-                    elif stdin_fd in r:
-                        # Got user input. An ended stdin is the
-                        # person's input side going away, and the
-                        # client leaves on it, the same way an ended
-                        # socket above ends the loop: `select` reports
-                        # an ended fd ready forever, and left alone the
-                        # loop spun at full CPU on empty reads.
-                        # Lillecarl/pyterm#421.
-                        if not self._process_stdin():
-                            return
-
+                async with anyio.create_task_group() as tasks:
+                    self.tasks = tasks
+                    # Inside raw mode: `start-gui` asks the terminal what it
+                    # does, and in cooked mode the driver echoes the answers
+                    # onto the screen the person goes back to.
+                    # Lillecarl/pyterm#1098.
+                    self._start_gui(detach_other_clients, color_depth)
+                    while await self._attachment(tasks, stdin_fd):
+                        # A server that said it is restarting is waited
+                        # for; any other is gone, and the way out through
+                        # the `finally` puts the terminal back -- once,
+                        # whatever ended the loop. Lillecarl/pyterm#406.
+                        if self.restart_wait is None or not await self._wait_for_the_next_server(stdin_fd):
+                            break
+                        if self.audio is not None:
+                            self.audio.close()
+                        self._start_gui(detach_other_clients, color_depth)
+                    tasks.cancel_scope.cancel()
             finally:
+                self.tasks = None
                 signal.signal(signal.SIGWINCH, signal.SIG_IGN)
                 if self.audio is not None:
                     self.audio.close()
                 self.browsers.stop_all()
                 self._leave_the_terminal()
 
-    def _wait_for_the_next_server(self, stdin_fd: int) -> bool:
+    async def _attachment(self, tasks: anyio.abc.TaskGroup, stdin_fd: int) -> bool:
+        """
+        Serve one socket until it ends, and say whether it did: False is
+        the person's input side ending. The keyboard is read only here,
+        so a person waiting for a restarted server types to nothing.
+        """
+        ended = False
+        async with anyio.create_task_group() as attachment:
+            attachment.start_soon(self._read_keyboard, stdin_fd, attachment.cancel_scope)
+            await self._read_server(tasks)
+            ended = True
+            attachment.cancel_scope.cancel()
+        return ended
+
+    async def _read_server(self, tasks: anyio.abc.TaskGroup) -> None:
+        "Handle the server's packets until the socket ends."
+        reader = PacketReader()
+        while True:
+            try:
+                await anyio.wait_readable(self.socket)
+                data = self.socket.recv(READ_SIZE)
+            except OSError:
+                # Connection lost. (E.g. the server process died.) Same
+                # as end of file.
+                data = b""
+            if not data:
+                return
+            for packet in reader.feed(data):
+                if packet[Field.CMD] == Packet.BROWSER:
+                    # Held until the browser ends, which then says so.
+                    tasks.start_soon(self.browsers.run, packet, None)
+                    continue
+                self._process(packet)
+
+    async def _read_keyboard(self, stdin_fd: int, attachment: anyio.CancelScope) -> None:
+        """
+        Give the server what the person types. An ended stdin is the
+        person's input side going away, and the attachment ends on it,
+        the same way an ended socket does. Lillecarl/pyterm#421.
+        """
+        while True:
+            await self.input_released()
+            await anyio.wait_readable(stdin_fd)
+            if not self._process_stdin():
+                attachment.cancel()
+                return
+
+    async def _wait_for_the_next_server(self, stdin_fd: int) -> bool:
         """
         Connect to the server that follows a restart, on the same socket.
 
@@ -177,23 +197,26 @@ class PosixClient(TerminalClient):
             ],
         )
 
-        deadline = time.monotonic() + wait
-        while time.monotonic() < deadline:
-            attempt = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            try:
-                attempt.connect(self.socket_name)
-            except OSError:
-                attempt.close()
-            else:
-                attempt.setblocking(True)
-                self.socket.close()
-                self.socket = attempt
-                return True
+        # Nothing says when a server takes the socket again, so the
+        # connect is tried every `RETRY_EVERY` seconds.
+        with anyio.move_on_after(wait):
+            while True:
+                attempt = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                try:
+                    attempt.connect(self.socket_name)
+                except OSError:
+                    attempt.close()
+                else:
+                    attempt.setblocking(True)
+                    self.socket.close()
+                    self.socket = attempt
+                    return True
 
-            if select([stdin_fd], [], [], RETRY_EVERY)[0]:
-                pressed = os.read(stdin_fd, 1024)
-                if not pressed or b"q" in pressed:
-                    break
+                with anyio.move_on_after(RETRY_EVERY):
+                    await anyio.wait_readable(stdin_fd)
+                    pressed = os.read(stdin_fd, 1024)
+                    if not pressed or b"q" in pressed:
+                        break
 
         self.exit_code = 1
         return False
