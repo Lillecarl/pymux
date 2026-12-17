@@ -11,6 +11,7 @@ Lillecarl/pyterm#410, Lillecarl/pyterm#738.
 from __future__ import annotations
 
 import glob
+import json
 import os
 import shlex
 import stat
@@ -18,9 +19,13 @@ import subprocess
 import sys
 import time
 
+import anyio
 import pytest
 from fairclock import Deadline, pids_naming
+from libpymux.dialing import ChannelStream, dialing_unix
+from libpymux.protocol import Field, Framer, Packet
 from libpymux.sockets import socket_directory
+from libpymux.wire import encode_json
 from test_jobs_over_the_socket import CLI_TIMEOUT, _wait_for_server, cli
 
 #: What the counted pane prints: one numbered line every 20 ms, past the
@@ -398,7 +403,9 @@ def test_a_build_that_crashes_after_the_exec_leaves_a_report(server, tmp_path):
     while not _gone(old):
         assert not deadline.passed(), "the crashed server still runs after %s" % deadline
         time.sleep(0.1)
-    (kept,) = _leftovers(old)
+    # The clients' sessions stay beside it: what the crash cost them.
+    kept, sessions = sorted(_leftovers(old))
+    assert sessions == kept + ".sessions"
     try:
         (report,) = reports
         text = report.read_text()
@@ -414,6 +421,7 @@ def test_a_build_that_crashes_after_the_exec_leaves_a_report(server, tmp_path):
         assert str(report) in (tmp_path / LOG).read_text()
     finally:
         os.unlink(kept)
+        os.unlink(sessions)
 
 
 #: A job that counts, then waits for the file `GO` past the upgrade: the
@@ -526,3 +534,68 @@ def test_a_build_that_ends_without_a_word_is_refused(server):
     assert _what_survives(server) == before
     _shell_answers(server)
     assert _leftovers(_server_pid(server)) == []
+
+
+async def _run_on(stream: ChannelStream, command: str) -> str:
+    "Run `command` on a connection, and say what it printed."
+    await stream.send(encode_json({Field.CMD: Packet.RUN_COMMAND, Field.DATA: command, Field.PANE_ID: None}))
+    framer, printed = Framer(), []
+    while True:
+        try:
+            data = await stream.receive()
+        except anyio.EndOfStream:
+            return "".join(printed)
+        for packet in map(json.loads, framer.feed(data)):
+            if packet[Field.CMD] == Packet.OUT:
+                printed.append(packet[Field.DATA])
+
+
+async def test_an_upgrade_keeps_the_session_a_client_holds(server):
+    """
+    The new build serves the session on, and ends the connection the old
+    one held: the client opens the next on the same session, with no new
+    socket. Lillecarl/pyterm#1135.
+    """
+    with anyio.fail_after(CLI_TIMEOUT):
+        async with dialing_unix(str(server)) as held:
+            said = await anyio.to_thread.run_sync(
+                cli, server, "upgrade-server", shlex.join([sys.executable, "-m", "pymux"])
+            )
+            assert said.returncode == 0, said.stderr.decode()
+            with pytest.raises(anyio.EndOfStream):
+                await held.receive()
+            assert held.session.failure is None
+            carriers = held.session.carriers
+            assert carriers > 1, "the session never reached the new build"
+            assert "kept" in await _run_on(await held.beside(), "display-message -p kept")
+            assert held.session.carriers == carriers
+    assert "Serving " in _log_of(server)
+    assert _leftovers(_server_pid(server)) == []
+
+
+#: A new build that passes its check, then is gone when the server execs it.
+GONE_AFTER_THE_CHECK = """#!/bin/sh
+%(python)s -m pymux "$@"
+said=$?
+rm -f "$0"
+exit $said
+"""
+
+
+async def test_an_exec_that_fails_serves_the_sessions_again(server, tmp_path):
+    "The sessions were handed over for the exec: the old build takes them back. Lillecarl/pyterm#1135."
+    old = _server_pid(server)
+    with anyio.fail_after(CLI_TIMEOUT):
+        async with dialing_unix(str(server)) as held:
+            said = await anyio.to_thread.run_sync(
+                cli, server, "upgrade-server", shlex.join(_new_build(tmp_path, GONE_AFTER_THE_CHECK))
+            )
+            assert said.returncode == 0, said.stderr.decode()
+            with pytest.raises(anyio.EndOfStream):
+                await held.receive()
+            assert held.session.failure is None
+            assert "kept" in await _run_on(await held.beside(), "display-message -p kept")
+    assert "failed after the caller was told it worked" in _log_of(server)
+    assert _server_pid(server) == old
+    assert _leftovers(old) == []
+    _shell_answers(server)

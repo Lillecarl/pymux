@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 
 import anyio
 from libpymux.dialing import LABEL
-from pywire.session import Channel, Session, SessionLost, SessionServer
+from pywire.session import AnyChannel, Channel, Session, SessionLost, SessionServer
 
 from .. import introspect
 from ..client.memory import MemoryClient
@@ -97,23 +97,59 @@ class Serving:
         self.pymux = pymux
         #: The sessions clients dialed on the socket, while it is served.
         self.sessions: SessionServer | None = None
+        self._serving: anyio.CancelScope | None = None
 
-    def serve_listener(self) -> None:
-        "Take clients on `listener`, in the server's task group."
+    def serve_listener(self, handover: bytes | None = None) -> None:
+        """
+        Take clients on `listener`, in the server's task group. With
+        `handover`, from the server before an upgrade (`hand_over`), its
+        clients' sessions go on here.
+        """
         if self.pymux.tasks is None or self.pymux.listener is None:
             raise RuntimeError("A listener is served inside `Pymux.running`, once there is one.")
-        self.pymux.tasks.start_soon(self._serve_sessions, self.pymux.listener)
+        self.pymux.tasks.start_soon(self._serve_sessions, self.pymux.listener, handover)
 
-    async def _serve_sessions(self, listener: PosixSocketListener) -> None:
+    async def _serve_sessions(self, listener: PosixSocketListener, handover: bytes | None) -> None:
         "Serve each session a client dials on `listener`. Lillecarl/pyterm#1135."
-        async with SessionServer.running() as server, anyio.create_task_group() as tasks:
+        with anyio.CancelScope() as self._serving:
+            await self._serve(listener, handover)
+
+    async def _serve(self, listener: PosixSocketListener, handover: bytes | None) -> None:
+        async with SessionServer.running(handover=handover) as server, anyio.create_task_group() as tasks:
             self.sessions = server
             try:
+                for session in [session for session in server.sessions.values() if session.accepted]:
+                    for channel in list(session.channels.values()):
+                        if channel.accepted:
+                            tasks.start_soon(_end_handed_over, channel)
+                    tasks.start_soon(self._accept_channels, session)
+                if server.sessions:
+                    logger.info("Serving %d sessions on from the server before.", len(server.sessions))
                 tasks.start_soon(server.serve_all, listener)
                 while True:
                     tasks.start_soon(self._accept_channels, await server.accept())
             finally:
-                self.sessions = None
+                # `take_back` may have started the next one already.
+                if self.sessions is server:
+                    self.sessions = None
+
+    def freeze(self) -> bytes | None:
+        "What `hand_over` would give now, changing nothing: for the new build's check to read."
+        return None if self.sessions is None else self.sessions.freeze()
+
+    def hand_over(self) -> bytes | None:
+        """
+        End every session here, and say what the next server needs to
+        serve them on: give it to `serve_listener`. **No `await` may
+        follow before the exec**: a message sent after this is lost.
+        """
+        return None if self.sessions is None else self.sessions.hand_over()
+
+    def take_back(self, handover: bytes | None) -> None:
+        "Serve again the sessions `hand_over` gave up, when the exec they were for failed."
+        if self._serving is not None:
+            self._serving.cancel()
+        self.serve_listener(handover)
 
     async def _accept_channels(self, session: Session) -> None:
         "Each channel labelled `LABEL` is one client; anything else is no client of ours."
@@ -384,6 +420,18 @@ class Serving:
             detach_other_clients=detach_other_clients,
             color_depth=color_depth,
         )
+
+
+async def _end_handed_over(channel: AnyChannel) -> None:
+    """
+    End a connection the server before an upgrade held. What it knew of
+    the client went with it, so the client attaches again, on a new
+    channel. Read to the client's end, for the session to let it go.
+    """
+    channel.close()
+    with suppress(SessionLost, anyio.EndOfStream):
+        while True:
+            await channel.receive()
 
 
 async def _delivered(channel: object) -> None:
