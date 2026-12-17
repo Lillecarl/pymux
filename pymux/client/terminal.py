@@ -27,6 +27,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 import anyio
+import anyio.lowlevel
 from libpymux.protocol import Field, Message, Mode, Packet
 from libpymux.wire import MSGPACK, encode_json, encode_msgpack
 from prompt_toolkit.input.posix_utils import PosixStdinReader
@@ -70,7 +71,24 @@ if TYPE_CHECKING:
 
 __all__ = [
     "TerminalClient",
+    "keyboard_readable",
 ]
+
+
+async def keyboard_readable(fd: int) -> None:
+    """
+    Until the person's input side has something to read, or has ended.
+
+    **A file is always readable, and epoll refuses one.** `attach <
+    /dev/null` gives the loop a descriptor it cannot watch, and the wait
+    raised `PermissionError`: the client failed with code 1 where an
+    ended stdin is a detach. `select` takes a file. Lillecarl/pyterm#421.
+    """
+    try:
+        await anyio.wait_readable(fd)
+    except PermissionError:
+        await anyio.lowlevel.checkpoint()
+
 
 #: Does the terminal hold a frame back until it is complete? A terminal
 #: that does answers that it knows the mode; one that does not answers

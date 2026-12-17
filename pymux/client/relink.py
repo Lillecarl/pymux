@@ -34,6 +34,7 @@ from .reconnect import (
     watch_internet,
     why,
 )
+from .terminal import keyboard_readable
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -393,7 +394,7 @@ class TerminalWaiting:
     async def wait(self, seconds: float) -> Wait:
         stdin_fd = sys.stdin.fileno()
         with anyio.move_on_after(seconds) as when:
-            await anyio.wait_readable(stdin_fd)
+            await keyboard_readable(stdin_fd)
         if when.cancelled_caught:
             return Wait.ON
         typed = self._read_typed(stdin_fd)

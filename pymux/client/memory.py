@@ -45,7 +45,7 @@ from prompt_toolkit.input.vt100 import raw_mode
 
 from ..pipes.base import BrokenPipeError
 from ..pipes.memory import MemoryConnection
-from .terminal import TerminalClient
+from .terminal import TerminalClient, keyboard_readable
 
 if TYPE_CHECKING:
     from prompt_toolkit.output import ColorDepth
@@ -191,7 +191,7 @@ class MemoryClient(TerminalClient):
         """
         while True:
             await self.input_released()
-            await anyio.wait_readable(stdin_fd)
+            await keyboard_readable(stdin_fd)
             if not self._process_stdin():
                 self.connection.close()
                 return
