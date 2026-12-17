@@ -23,6 +23,7 @@ from libpymux.protocol import Message
 from libpymux.wire import PacketReader
 
 from .base import BrokenPipeError, PipeConnection
+from .keyed import MemoryKeyed, keyed_in_memory
 
 __all__ = [
     "MemoryConnection",
@@ -60,7 +61,7 @@ class MemoryConnection(PipeConnection):
         #: Set, and let go, when the peer's terminal took all it held.
         self._emptied: anyio.Event | None = None
         #: The connections the peer opened beside this one, with their labels.
-        self._beside_send, self._beside = anyio.create_memory_object_stream[tuple[str, MemoryConnection]](
+        self._beside_send, self._beside = anyio.create_memory_object_stream[tuple[str, MemoryConnection | MemoryKeyed]](
             max_buffer_size=float("inf")
         )
 
@@ -130,13 +131,27 @@ class MemoryConnection(PipeConnection):
         if self._closed or self._peer is None or self._peer._closed:
             raise BrokenPipeError
         near, far = connect_in_memory()
+        self._hand_beside(label, far)
+        return near
+
+    @override
+    async def open_keyed_beside(self, label: str) -> MemoryKeyed:
+        "A new keyed pipe: the peer takes the far end from `accept_beside`."
+        if self._closed or self._peer is None or self._peer._closed:
+            raise BrokenPipeError
+        near, far = keyed_in_memory()
+        self._hand_beside(label, far)
+        return near
+
+    def _hand_beside(self, label: str, far: MemoryConnection | MemoryKeyed) -> None:
+        if self._peer is None:
+            raise BrokenPipeError
         try:
             self._peer._beside_send.send_nowait((label, far))
         except anyio.BrokenResourceError, anyio.ClosedResourceError:
             raise BrokenPipeError from None
-        return near
 
-    async def accept_beside(self) -> tuple[str, MemoryConnection]:
+    async def accept_beside(self) -> tuple[str, MemoryConnection | MemoryKeyed]:
         "The next connection the peer opened beside this one, and its label. BrokenPipeError once either end closed."
         try:
             return await self._beside.receive()

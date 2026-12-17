@@ -3,9 +3,13 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections import deque
 from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING
 
 import anyio
 from libpymux.protocol import Message
+
+if TYPE_CHECKING:
+    from .keyed import KeyedPipe
 
 __all__ = [
     "BrokenPipeError",
@@ -133,6 +137,10 @@ class PipeConnection(ABC):
         it carries waits for nothing on this one. BrokenPipeError when
         this route has none, or the connection is gone.
         """
+        raise BrokenPipeError
+
+    async def open_keyed_beside(self, label: str) -> KeyedPipe:
+        "A keyed pipe to the same peer (`pipes.keyed`). BrokenPipeError as `open_beside`."
         raise BrokenPipeError
 
 

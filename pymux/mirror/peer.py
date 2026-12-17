@@ -29,7 +29,7 @@ from libpymux.protocol import (
     capabilities_named,
     peer_upgrade,
 )
-from libpymux.wire import MSGPACK, MSGPACK_ZSTD, PacketReader, encode_json
+from libpymux.wire import MSGPACK, MSGPACK_ZSTD, PacketReader, decode_value, encode_json
 from prompt_toolkit.application.current import set_app
 from prompt_toolkit.clipboard import ClipboardData
 from pyte.keep import Keep
@@ -40,7 +40,7 @@ from pyte.sequences.file_transfer import Malformed as TransferMalformed
 from pyte.sequences.file_transfer import TransferCommand
 from pyte.sequences.kitty_clipboard import strict_b64decode
 from pyte.sequences.kitty_dnd import DndPacket, Malformed
-from pywire.session import Channel, SessionLost
+from pywire.session import Channel, KeyedChannel, SessionLost
 
 from ..client.defaults import is_ssh_url
 from ..client.forwards import Forwards
@@ -56,6 +56,7 @@ from ..log import logger
 from ..options.tables import PeerCopyRow, PeerPlaceRow
 from ..pipes.base import BrokenPipeError
 from ..pipes.channel import ChannelConnection
+from ..pipes.keyed import ChannelKeyed, KeyedPipe
 from ..wayland.browsers import BrowserRefused
 from ..wayland.window_pane import WindowWidget
 from .clipboard_asks import clipboard_answer
@@ -67,7 +68,7 @@ from .program import HOLD_FOR_FRESH, RemoteProgram
 from .rows import server_label
 from .source import PANE_LABEL
 from .traffic import Side, Traffic
-from .tree import MirrorTree
+from .tree import TREE_LABEL, MirrorTree
 from .tunnel import Tunnels
 
 if TYPE_CHECKING:
@@ -432,6 +433,7 @@ class Peer:
         "connect_with": Keep.REBUILT,
         "sinks": Keep.DROPPED,
         "_panes": Keep.DROPPED,
+        "_held_status": Keep.DROPPED,
         "told": Keep.DROPPED,
         "copies": Keep.DROPPED,
         "connected": Keep.DROPPED,
@@ -468,6 +470,8 @@ class Peer:
         self.sinks: dict[int, MirrorSink | RemoteWindow] = {}
         #: The connection that carries each mirror's frames now (`_read_pane`).
         self._panes: dict[int, ChannelConnection] = {}
+        #: Program status the owner sent for a pane the tree does not hold yet (`_read_tree`).
+        self._held_status: dict[int, Message] = {}
         #: What this side told the owner and still holds, which every
         #: new link hears again (`_hello`).
         self.told = Told(self.send)
@@ -949,14 +953,47 @@ class Peer:
         reading.cancel()
 
     async def _accept_panes(self, stream: PeerStream, tasks: anyio.abc.TaskGroup) -> None:
-        "Read each mirror's connection, which the owner opens beside the link (`MirrorSource.run`)."
+        "Read each connection the owner opens beside the link: a mirror's (`MirrorSource.run`), or the tree's."
         with suppress(SessionLost, anyio.EndOfStream):
             while True:
                 channel = await stream.stream.session.accept()
-                if channel.label != PANE_LABEL or type(channel) is not Channel:
+                if channel.label == PANE_LABEL and type(channel) is Channel:
+                    tasks.start_soon(self._read_pane, ChannelConnection(channel))
+                elif channel.label == TREE_LABEL and type(channel) is KeyedChannel:
+                    tasks.start_soon(self._read_tree, ChannelKeyed(channel))
+                else:
                     channel.close()
+
+    async def _read_tree(self, pipe: KeyedPipe) -> None:
+        """
+        Take the tree and each pane's program status until the pipe ends.
+        A status can arrive before a tree that has its pane, so it waits
+        in `_held_status` for the tree.
+        """
+        try:
+            while True:
+                before = pipe.bytes_in
+                _key, value = await pipe.receive()
+                self.tree.pymux.peers.bytes_down += pipe.bytes_in - before
+                if value is None:
                     continue
-                tasks.start_soon(self._read_pane, ChannelConnection(channel))
+                packet = decode_value(value)
+                if not isinstance(packet, dict):
+                    continue
+                self.traffic.received(packet.get(Field.CMD))
+                if packet.get(Field.CMD) == Packet.MIRROR_PROGRAM_STATUS:
+                    pane_id = packet.get(Field.PANE_ID)
+                    if isinstance(pane_id, int) and pane_id not in self.tree.panes:
+                        self._held_status[pane_id] = packet
+                        continue
+                self._take(packet)
+                if packet.get(Field.CMD) == Packet.TREE:
+                    for pane_id in [each for each in self._held_status if each in self.tree.panes]:
+                        self._take(self._held_status.pop(pane_id))
+        except BrokenPipeError:
+            pass
+        finally:
+            pipe.close()
 
     async def _read_pane(self, pipe: ChannelConnection) -> None:
         """
