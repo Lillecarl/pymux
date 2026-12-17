@@ -22,6 +22,9 @@ dependencies = [
     # binds its socket in: the server and a caller have to agree about
     # that, so it is written once, in the library both import.
     "libpymux",
+    # Clients and links reach the server through sessions that outlive
+    # their carrier. Lillecarl/pyterm#1135.
+    "pywire",
     # pyte's per-cell loops in Rust, which `pymux/core/main.py` installs
     # over the Python ones. Lillecarl/pyterm#568.
     "pyte_rs",

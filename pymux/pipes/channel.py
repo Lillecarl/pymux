@@ -1,0 +1,129 @@
+"""
+A connection over one ordered pywire channel. Lillecarl/pyterm#1135.
+
+Each `write` is one message, and its bytes are what a socket would carry:
+the packet's own framing, and the zstd stream once one turned it. So the
+packets are unchanged, and a session under them outlives the carrier.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from typing import TYPE_CHECKING, override
+
+import anyio
+from libpymux.protocol import Message
+from libpymux.wire import Compressor, PacketReader
+from pywire.session import SessionLost
+
+from .base import BrokenPipeError, PipeConnection, Turns
+from .posix import COMPRESS_IN_A_THREAD, LINGER_SECONDS, TOO_SLOW_BYTES
+
+if TYPE_CHECKING:
+    from pywire.session import Channel
+
+__all__ = ["LABEL", "ChannelConnection"]
+
+#: The label of a channel that carries a connection.
+LABEL = "pymux"
+
+#: What ends a channel for good, as a socket's errors do.
+_GONE = (anyio.EndOfStream, anyio.ClosedResourceError, anyio.BrokenResourceError, SessionLost)
+
+
+class ChannelConnection(PipeConnection):
+    "One connection: a client, a link, or one command, on a channel of its own."
+
+    can_compress = True
+
+    def __init__(self, channel: Channel) -> None:
+        self.channel = channel
+        self._reader = PacketReader()
+        self._ready: deque[Message] = deque()
+        self._closed = False
+        #: Bytes given to `write` that the channel's outbox has not taken yet.
+        self._waiting = 0
+        #: One write at a time, sound first, so the zstd stream holds the
+        #: packets in the order they go out. Lillecarl/pyterm#659.
+        self._turns = Turns()
+        self._compressor: Compressor | None = None
+        self.bytes_out = 0
+        self.bytes_in = 0
+
+    @property
+    @override
+    def outstanding(self) -> int:
+        return self._waiting + self.channel.unwritten
+
+    @override
+    async def drained(self) -> None:
+        while self.outstanding and not self._closed:
+            try:
+                await self.channel.writable()
+            except _GONE:
+                return
+
+    @override
+    async def read(self) -> Message:
+        while not self._ready:
+            if self._closed:
+                raise BrokenPipeError
+            try:
+                data = await self.channel.receive()
+            except _GONE:
+                raise BrokenPipeError from None
+            self.bytes_in += len(data)
+            self._ready.extend(self._reader.feed(data))
+        return self._ready.popleft()
+
+    @override
+    async def write(
+        self, frame: bytes, compress_after: bool = False, urgent: bool = False, for_time: bool = False
+    ) -> None:
+        """
+        Send the next encoded packet. A send waits for room in the
+        outbox, and past `TOO_SLOW_BYTES` the client is left behind, as
+        on a socket. Lillecarl/pyterm#420.
+        """
+        if self._closed or self.outstanding > TOO_SLOW_BYTES:
+            raise BrokenPipeError
+        self._waiting += len(frame)
+        try:
+            async with self._turns.turn(urgent):
+                wire = await self._compressed(frame) if self._compressor is not None else frame
+                try:
+                    await self.channel.send(wire)
+                except _GONE:
+                    raise BrokenPipeError from None
+                self.bytes_out += len(wire)
+                if for_time:
+                    self.bytes_out_for_time += len(wire)
+                if compress_after:
+                    self._compressor = Compressor()
+        finally:
+            self._waiting -= len(frame)
+
+    async def _compressed(self, data: bytes) -> bytes:
+        assert self._compressor is not None
+        if len(data) < COMPRESS_IN_A_THREAD:
+            return self._compressor.compress(data)
+        return await anyio.to_thread.run_sync(self._compressor.compress, data)
+
+    @override
+    def close(self) -> None:
+        "End this side. What was sent still arrives, and the peer reads the end after it."
+        if self._closed:
+            return
+        self._closed = True
+        self.channel.close()
+
+    @override
+    async def linger(self) -> None:
+        "Close, and wait for the peer to end its side too, for at most `LINGER_SECONDS`."
+        self.close()
+        with anyio.move_on_after(LINGER_SECONDS):
+            while True:
+                try:
+                    await self.channel.receive()
+                except _GONE:
+                    return
