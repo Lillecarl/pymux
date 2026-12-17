@@ -149,10 +149,10 @@ class Capability(StrEnum):
     #: `browser-ended`. Only over SSH, as `FORWARDS`. Lillecarl/pyterm#1068.
     BROWSERS = "browsers"
     #: The owner shows a polkit request to a peer's person: `polkit-ask`
-    #: with the whole request, again whenever it changes, and
-    #: `polkit-done` when it ends. The peer sends back what its person
-    #: did (`polkit-answer`), and says whether anybody there may answer
-    #: (`polkit-answerers`). Lillecarl/pyterm#1094.
+    #: with the whole request on the tree's keyed pipe, again whenever it
+    #: changes, and the key removed when it ends. The peer sends back what
+    #: its person did (`polkit-answer`), and puts whether anybody there
+    #: may answer (`polkit-answerers`). Lillecarl/pyterm#1094.
     POLKIT = "polkit"
 
 
@@ -523,12 +523,14 @@ class Packet(StrEnum):
     # the key goes to as `mirror-clipboard-image`. Lillecarl/pyterm#958.
     CLIPBOARD_IMAGE = "clipboard-image"
     MIRROR_CLIPBOARD_IMAGE = "mirror-clipboard-image"
-    # Owner to peer: a polkit request under `request`, whole, each time
-    # it changes; `polkit-done` when it ends. Peer to owner: what the
-    # person did, `reply` with the answer as `data`; and `polkit-answerers`,
-    # whether anybody there may answer, as `data`. Lillecarl/pyterm#1094.
+    # Owner to peer, on the tree's keyed pipe under `polkit/<request>`: a
+    # polkit request under `request`, whole, each time it changes; the
+    # key is removed when it ends. Peer to owner: what the person did,
+    # on the link, `reply` with the answer as `data`, in order so no
+    # answer gives way to another; and on the tree's pipe under
+    # `polkit-answerers`, whether anybody there may answer, as `data`.
+    # Lillecarl/pyterm#1094.
     POLKIT_ASK = "polkit-ask"
-    POLKIT_DONE = "polkit-done"
     POLKIT_ANSWER = "polkit-answer"
     POLKIT_ANSWERERS = "polkit-answerers"
 

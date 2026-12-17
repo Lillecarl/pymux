@@ -45,7 +45,7 @@ from libpymux.protocol import Capability, Field, Packet, PolkitReply
 
 from ..enums import PolkitAudience, PolkitUnattended, Woke
 from .policy import audience, may_answer
-from .remote import RemoteRequest, ask_packet, done_packet, remote_of, update
+from .remote import POLKIT_ANSWERERS_KEY, RemoteRequest, ask_packet, remote_of, update
 from .requests import Outcome, Requests
 
 if TYPE_CHECKING:
@@ -234,18 +234,18 @@ class PolkitAgent:
         return mirroring or links
 
     def _tell_links(self) -> None:
-        "Send each link what changed of the requests it shows, and `polkit-done` for those it no longer does."
+        "Give each link what changed of the requests it shows, and end those it no longer does."
         for link in self.pymux.peer_links():
             sent = self._sent.setdefault(link, {})
             shown = {request.ident: request for request in self.requests.pending if link in self.links_of(request)}
             for ident in [ident for ident in sent if ident not in shown]:
                 del sent[ident]
-                link.queue(done_packet(ident))
+                link.polkit_ended(ident)
             for ident, request in shown.items():
                 packet = ask_packet(request)
                 if sent.get(ident) != packet:
                     sent[ident] = packet
-                    link.queue(packet)
+                    link.show_polkit(ident, packet)
 
     def link_replied(self, link: PeerLink, packet: Message) -> None:
         "What a peer's person did with a request this link was shown. A link not shown it is not heard."
@@ -286,8 +286,7 @@ class PolkitAgent:
         remote.pane_id = None if mirror is None else mirror.pane_id
         self.pymux.invalidate(Woke.POLKIT_CHANGED)
 
-    def remote_done(self, peer: Peer, packet: Message) -> None:
-        ident = str(packet.get(Field.REQUEST, ""))
+    def remote_done(self, peer: Peer, ident: str) -> None:
         for remote in [one for one in self.remote if one.ident == ident and one.send == peer.send]:
             self._forget(remote)
 
@@ -312,7 +311,7 @@ class PolkitAgent:
             return
         answerers = bool(self.clients_that_may_answer())
         for peer in owners:
-            peer.send({Field.CMD: Packet.POLKIT_ANSWERERS, Field.DATA: answerers})
+            peer.say_keyed(POLKIT_ANSWERERS_KEY, {Field.CMD: Packet.POLKIT_ANSWERERS, Field.DATA: answerers})
 
     # Requests from polkitd.
 

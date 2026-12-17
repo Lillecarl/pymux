@@ -60,6 +60,7 @@ from ..pipes.base import BrokenPipeError
 from ..pipes.calls import Caller, Method, decode, encode
 from ..pipes.channel import ChannelConnection
 from ..pipes.keyed import ChannelKeyed, KeyedPipe
+from ..polkit.remote import polkit_ident
 from ..wayland.browsers import BrowserRefused
 from ..wayland.window_pane import WindowWidget
 from .clipboard_asks import clipboard_answerer
@@ -732,7 +733,7 @@ class Peer:
 
     def tell_sizes(self, sizes: dict[int, Size]) -> None:
         "Tell the owner the room each of its windows has here, when that changed."
-        self._say_keyed(
+        self.say_keyed(
             SIZES_KEY,
             {
                 Field.CMD: Packet.PEER_SIZES,
@@ -740,7 +741,7 @@ class Peer:
             },
         )
 
-    def _say_keyed(self, key: str, packet: Message) -> None:
+    def say_keyed(self, key: str, packet: Message) -> None:
         "Put `packet` under `key` on the tree's pipe, and on each tree pipe after, unless it is what was put already."
         if self._puts.get(key) == packet:
             return
@@ -776,7 +777,7 @@ class Peer:
 
     def tell_terminal(self, terminal: PeerTerminal) -> None:
         "Tell the owner what the terminals here say, when it changed (`Terminals.tell_peers`)."
-        self._say_keyed(
+        self.say_keyed(
             TERMINAL_KEY,
             {
                 Field.CMD: Packet.PEER_TERMINAL,
@@ -1009,9 +1010,12 @@ class Peer:
         try:
             while True:
                 before = pipe.bytes_in
-                _key, value = await pipe.receive()
+                key, value = await pipe.receive()
                 self.tree.pymux.peers.bytes_down += pipe.bytes_in - before
                 if value is None:
+                    ended = polkit_ident(key)
+                    if ended is not None:
+                        self.tree.pymux.polkit.remote_done(self, ended)
                     continue
                 packet = decode_value(value)
                 if not isinstance(packet, dict):
@@ -1131,9 +1135,6 @@ class Peer:
             return
         if packet.get(Field.CMD) == Packet.POLKIT_ASK:
             self.tree.pymux.polkit.remote_asked(self, packet)
-            return
-        if packet.get(Field.CMD) == Packet.POLKIT_DONE:
-            self.tree.pymux.polkit.remote_done(self, packet)
             return
         if packet.get(Field.CMD) == Packet.RESTARTING:
             self.restart = (

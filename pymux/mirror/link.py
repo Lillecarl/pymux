@@ -47,6 +47,7 @@ from ..ids import PaneId, WindowId
 from ..layout.geometry import size_the_panes_of
 from ..log import logger
 from ..pipes.base import BrokenPipeError
+from ..polkit.remote import POLKIT_ANSWERERS_KEY, polkit_key
 from ..style.style import DEFAULT_THEME
 from ..terminals import PeerTerminal
 from ..wayland.wayland import CompositorChild
@@ -132,6 +133,8 @@ class PeerLink:
         "forwards": Keep.DROPPED,
         # And whether anybody there answers polkit.
         "polkit_answerers": Keep.DROPPED,
+        # The polkit agent shows the next link its requests again.
+        "_polkit": Keep.DROPPED,
     }
 
     def __init__(
@@ -153,6 +156,9 @@ class PeerLink:
         #: Whether anybody at the peer may answer a polkit request, as
         #: the peer last said (`Capability.POLKIT`). Lillecarl/pyterm#1094.
         self.polkit_answerers = False
+        #: The polkit requests this link shows, by id, as put on the tree's
+        #: pipe: they go on again when a pipe opens.
+        self._polkit: dict[str, Message] = {}
         #: The version of the link both sides speak (`peer_version`).
         self.version = version
         #: What both sides named, or what `version` implies when the
@@ -396,9 +402,21 @@ class PeerLink:
     def _on_polkit_answer(self, packet: Message) -> None:
         self.connection.pymux.polkit.link_replied(self, packet)
 
-    @_PACKETS.handles(Packet.POLKIT_ANSWERERS)
     def _on_polkit_answerers(self, packet: Message) -> None:
         self.connection.pymux.polkit.link_answerers(self, packet)
+
+    def show_polkit(self, ident: str, packet: Message) -> None:
+        "Put a polkit request's whole state for the peer, its `polkit-ask` (`Polkit`)."
+        self._polkit[ident] = packet
+        if self.tree_pipe is not None:
+            self._put_value(self.tree_pipe, polkit_key(ident), packet)
+
+    def polkit_ended(self, ident: str) -> None:
+        "The peer shows a polkit request no more."
+        self._polkit.pop(ident, None)
+        if self.tree_pipe is not None:
+            with suppress(BrokenPipeError):
+                self.tree_pipe.remove(polkit_key(ident))
 
     def tree_changed(self) -> None:
         "Something the tree holds may have changed (`Pymux.invalidate`)."
@@ -430,6 +448,8 @@ class PeerLink:
                 tasks.start_soon(self._read_peer_puts, pipe)
                 for pane in list(self.connection.pymux.panes_by_id.values()):
                     self.send_program_status(pane)
+                for ident, packet in list(self._polkit.items()):
+                    self._put_value(pipe, polkit_key(ident), packet)
                 await self._watched.wait()
                 while not self.connection.closed:
                     packet = self._tree_now()
@@ -450,7 +470,11 @@ class PeerLink:
 
     async def _read_peer_puts(self, pipe: KeyedPipe) -> None:
         "Take what the peer puts on the tree's pipe: the room it has for each window, and what its terminals say."
-        takers = {SIZES_KEY: self._on_sizes, TERMINAL_KEY: self._on_terminal}
+        takers = {
+            SIZES_KEY: self._on_sizes,
+            TERMINAL_KEY: self._on_terminal,
+            POLKIT_ANSWERERS_KEY: self._on_polkit_answerers,
+        }
         with suppress(BrokenPipeError):
             while True:
                 key, value = await pipe.receive()
