@@ -260,7 +260,9 @@ class MirrorTree:
                 self._drop_session(session)
         finally:
             self._updating = False
-        self.sessions, self.windows, self.panes = {}, {}, {}
+        self.sessions.clear()
+        self.windows.clear()
+        self.panes.clear()
         self._shapes.clear()
         self._last = None
         self.origins = {}
