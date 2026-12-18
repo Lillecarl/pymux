@@ -85,6 +85,7 @@ class _NoReplies:
     kitty_source_flags = 0
     extra_cursors = False
     kitty_clipboard = False
+    focused = None
 
     def __init__(self, client: Client) -> None:
         self.client = client

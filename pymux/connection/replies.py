@@ -122,6 +122,8 @@ class TerminalReplies:
         "sizes_in_band": Keep.DROPPED,  # the terminal reports again when the mode is set
         "widens_text_emoji": Keep.DROPPED,
         "clusters_drawn": Keep.DROPPED,
+        # The client state keeps the focus itself (`terminal_focused`).
+        "focused": Keep.DROPPED,
     }
 
     def __init__(self, client: ClientRole) -> None:
@@ -169,6 +171,11 @@ class TerminalReplies:
         #: Whether the outer terminal answered "OSC 7501 ; ?", and so
         #: keeps the records of the panes. Lillecarl/pyterm#929.
         self.program_status = False
+        #: The focus the terminal last reported, or None before any. A
+        #: report can come before the attach made the client's state,
+        #: which takes it from here: a terminal that looked away while
+        #: pymux attached had its notifications kept back as seen.
+        self.focused: bool | None = None
 
     def start_detection(self) -> None:
         """
@@ -245,6 +252,7 @@ class TerminalReplies:
 
     def _focus_changed(self, focused: bool) -> None:
         logger.debug("The terminal %s the focus.", "took" if focused else "lost")
+        self.focused = focused
         if self.client.state is None or not self.client.pymux.options.focus_events:
             return
         self.client.state.terminal_focused = focused

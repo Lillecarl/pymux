@@ -1426,6 +1426,8 @@ class Pymux:
         client.state = client_state
         client_state.temporary = temporary
         client_state.headless = headless
+        if client.replies.focused is not None and self.options.focus_events:
+            client_state.terminal_focused = client.replies.focused
         client_state.app.renderer.reference = self.options.render_mode is RenderMode.REFERENCE
 
         self._client_states[client] = client_state
