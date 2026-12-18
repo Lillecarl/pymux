@@ -296,15 +296,17 @@ def run(tmp: Path, directory: Path) -> str:
         # that counts columns means nothing.
         # The answers above finish the attach, and the session has no
         # window until it does: asked at once, the gate once read "no
-        # current window".
+        # current window". On the socket route `new-session -d` made the
+        # window at 24x80 before the client attached, so a window that
+        # answers is not yet one the client's size reached.
         deadline = time.monotonic() + 15
         while True:
             listed = run_cli(terminal.sock_path, ["list-panes", "-F", "#{pane_height}x#{pane_width}"])
-            if listed.returncode == 0 or time.monotonic() > deadline:
+            size = listed.stdout.decode().strip()
+            if (listed.returncode == 0 and size == "25x80") or time.monotonic() > deadline:
                 break
             time.sleep(0.05)
         assert listed.returncode == 0, listed.stderr
-        size = listed.stdout.decode().strip()
         if size != "25x80":
             raise Failed("the pane is %s, and the suite wants 25x80" % size)
 
