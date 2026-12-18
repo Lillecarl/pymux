@@ -46,7 +46,7 @@ import contextlib
 import os
 import sys
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, Any, NamedTuple, override
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, override
 from urllib.parse import urlparse
 
 import anyio
@@ -829,7 +829,9 @@ class SshClient(TerminalClient):
                 self._carriers_at_notice = stream.session.carriers
                 self._notice_heard.set()
 
-    async def _next_on_the_session(self, stream: ChannelStream, until: float) -> ChannelStream | Wait | None:
+    async def _next_on_the_session(
+        self, stream: ChannelStream, until: float
+    ) -> ChannelStream | Literal[Wait.LEAVE] | None:
         """
         The next connection on the session a restarting server ended this
         one on, once the next server serves the session on: a carrier
@@ -844,7 +846,7 @@ class SshClient(TerminalClient):
         await stream.send_eof()
         waiting = self.relink.waiting
         waiting.show(self.restart_why, max(0.0, until - anyio.current_time()), None, True)
-        kept: ChannelStream | Wait | None = None
+        kept: ChannelStream | Literal[Wait.LEAVE] | None = None
         try:
             with anyio.move_on_after(until - anyio.current_time()):
                 async with anyio.create_task_group() as race:
