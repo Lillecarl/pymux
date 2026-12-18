@@ -269,6 +269,11 @@ def main() -> int:
         if wire and middle.pane.terminal is not None:
             # Raw, fences and all: the judge read it after `FENCE.sub`.
             Path(wire).write_bytes(middle.pane.terminal.seen)
+            # And what the server said, beside it: a stall under load is
+            # read from this or not at all.
+            server_log = Path(middle.pane.terminal.server_log)
+            if server_log.exists():
+                Path(wire).with_suffix(".log").write_bytes(server_log.read_bytes())
         try:
             middle.close()
         except Exception:
