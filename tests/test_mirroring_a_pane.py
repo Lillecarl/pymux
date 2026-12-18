@@ -10,8 +10,10 @@ real one does, so the frames cross the wire a peer reads.
 
 from __future__ import annotations
 
+import math
 import sys
 from argparse import Namespace
+from contextlib import suppress
 
 import anyio
 import pytest
@@ -26,7 +28,8 @@ from libpymux.protocol import (
     Packet,
     peer_upgrade,
 )
-from libpymux.wire import MSGPACK, encode_json
+from libpymux.wire import MSGPACK, decode_value, encode_json, encode_value
+from prompt_toolkit.data_structures import Size
 from ptterm.control import TerminalControl
 from pyte.mouse import MouseAction
 
@@ -34,10 +37,13 @@ from pymux.answer import Answer, current_answer
 from pymux.commands.send_keys import send_keys
 from pymux.connection.server import ServerConnection
 from pymux.core.main import Pymux
-from pymux.mirror import link as mirror_link
 from pymux.mirror.peer import Peer
 from pymux.mirror.sink import MirrorSink
-from pymux.pipes.memory import connect_in_memory
+from pymux.mirror.source import PANE_LABEL
+from pymux.mirror.tree import SIZES_KEY
+from pymux.pipes.base import BrokenPipeError
+from pymux.pipes.keyed import MemoryKeyed
+from pymux.pipes.memory import MemoryConnection, connect_in_memory
 
 STAYS = '%s -c "import time; time.sleep(60)"' % (sys.executable,)
 
@@ -122,6 +128,53 @@ async def converge(client_end, sink: MirrorSink, owner: TerminalControl) -> None
             sink.take(packet)
 
 
+class PeerEnd:
+    """
+    The peer's end of a link: what it reads comes off the link and off
+    each mirror's connection beside it, in the order it arrives.
+    """
+
+    def __init__(self, link: MemoryConnection, tasks) -> None:
+        self.link = link
+        self.tasks = tasks
+        #: The label of each ordered connection the owner opened beside the link.
+        self.beside: list[str] = []
+        #: The tree's keyed pipe, once the owner opened it.
+        self.keyed: MemoryKeyed | None = None
+        self._send, self._receive = anyio.create_memory_object_stream[Message](math.inf)
+        tasks.start_soon(self._pump, link)
+        tasks.start_soon(self._accept)
+
+    async def _pump(self, end: MemoryConnection) -> None:
+        with suppress(BrokenPipeError):
+            while True:
+                self._send.send_nowait(await end.read())
+
+    async def _pump_keyed(self, end: MemoryKeyed) -> None:
+        with suppress(BrokenPipeError):
+            while True:
+                _key, value = await end.receive()
+                if value is not None:
+                    self._send.send_nowait(decode_value(value))
+
+    async def _accept(self) -> None:
+        with suppress(BrokenPipeError):
+            while True:
+                label, end = await self.link.accept_beside()
+                if isinstance(end, MemoryKeyed):
+                    self.keyed = end
+                    self.tasks.start_soon(self._pump_keyed, end)
+                    continue
+                self.beside.append(label)
+                self.tasks.start_soon(self._pump, end)
+
+    async def read(self) -> Message:
+        return await self._receive.receive()
+
+    def write_nowait(self, frame: bytes) -> None:
+        self.link.write_nowait(frame)
+
+
 def open_link(mux, pane, version: int = PEER_VERSION):
     "The owner's end of a new peer link that mirrors `pane`, and the peer's end, for a peer of `version`."
     server_end, client_end = connect_in_memory()
@@ -130,7 +183,7 @@ def open_link(mux, pane, version: int = PEER_VERSION):
     mux.connections.append(connection)
     client_end.write_nowait(encode_json({**HELLO, Field.VERSION: version, Field.WIRE: [MSGPACK]}))
     client_end.write_nowait(encode_json({Field.CMD: Packet.MIRROR, Field.PANE_ID: int(pane.pane_id)}))
-    return connection, client_end
+    return connection, PeerEnd(client_end, mux.tasks)
 
 
 #: The peer's first packet, from a build of this version.
@@ -316,21 +369,69 @@ async def test_a_slow_link_holds_one_frame_and_sends_the_newest_page(pymux):
         # Nothing reads the link while these go in.
         for number in range(50):
             owner.feed_output("line %d of a program that writes fast\r\n" % number)
-        source = source_of(connection)
-        assert sum(1 for queued in connection.peer._queue if queued.entry is source) <= 1
+        frames = 0
+        with fair_anyio.fail_after(5):
+            while picture(sink.control) != picture(owner):
+                packet = await client_end.read()
+                frames += packet.get(Field.CMD) == Packet.MIRROR_FRAME
+                sink.take(packet)
+        assert frames <= 2
 
-        await converge(client_end, sink, owner)
         owner.feed_output("live again")
         await converge(client_end, sink, owner)
 
         pymux.stop()
 
 
-async def test_a_slow_link_holds_one_tree_and_sends_the_newest(pymux):
+async def test_a_mirror_has_a_connection_of_its_own_that_a_stalled_link_holds_up_not(pymux):
+    "Lillecarl/pyterm#1135."
+    pane, owner = the_control(pymux)
+
+    async with pymux.running():
+        connection, client_end = open_link(pymux, pane)
+        sink = a_peer()
+        await converge(client_end, sink, owner)
+        assert client_end.beside == [PANE_LABEL]
+
+        flowing = anyio.Event()
+        write_encoded = connection.write_encoded
+
+        async def stalled(encoded, compress_after=False, for_time=False):
+            await flowing.wait()
+            await write_encoded(encoded, compress_after, for_time)
+
+        connection.write_encoded = stalled
+        owner.feed_output("while the link stalls")
+        await converge(client_end, sink, owner)
+        flowing.set()
+
+        pymux.stop()
+
+
+async def test_a_mirror_started_again_sends_the_whole_page_on_a_new_connection(pymux):
+    pane, owner = the_control(pymux)
+    owner.feed_output("the first page\r\n")
+
+    async with pymux.running():
+        connection, client_end = open_link(pymux, pane)
+        await converge(client_end, a_peer(), owner)
+        ask(client_end, Packet.MIRROR_STOP, pane)
+        ask(client_end, Packet.MIRROR, pane)
+        with fair_anyio.fail_after(5):
+            while len(client_end.beside) < 2:
+                await anyio.sleep(0.01)
+        # Only a whole page brings a peer with nothing to this one.
+        await converge(client_end, a_peer(), owner)
+
+        pymux.stop()
+
+
+async def test_a_stalled_link_holds_up_no_tree(pymux):
     """
-    A link slower than the trees owed on it carries the newest tree, not
-    a backlog of old ones a key would wait behind. An owner that queued a
-    tree for each command a peer ran made keys there wait seconds.
+    The tree goes on a keyed pipe of its own, so a link that takes
+    nothing still lets the newest tree through, and a key on the link
+    waits behind no tree. An owner that queued a tree for each command a
+    peer ran made keys there wait seconds.
     """
     pane, _owner = the_control(pymux)
 
@@ -357,17 +458,47 @@ async def test_a_slow_link_holds_one_tree_and_sends_the_newest(pymux):
             session.name = "renamed %d" % (number,)
             link.answer()
             await anyio.sleep(0.06)
-        assert sum(1 for queued in link._queue if queued.entry is mirror_link._TREE_TURN) <= 1
-        flowing.set()
 
-        trees = []
         with fair_anyio.fail_after(5):
-            while not trees or trees[-1] != ["renamed 19"]:
+            while True:
                 packet = await client_end.read()
                 if packet.get(Field.CMD) == Packet.TREE:
-                    trees.append([row["session_name"] for row in packet[Field.ROWS]["sessions"]])
-        # The one the writer held when the wire stopped, and the newest.
-        assert len(trees) <= 3, trees
+                    names = [row["session_name"] for row in packet[Field.ROWS]["sessions"]]
+                    if names == ["renamed 19"]:
+                        break
+        assert not flowing.is_set()
+        flowing.set()
+        pymux.stop()
+
+
+async def test_the_owner_takes_the_peer_sizes_off_the_tree_pipe(pymux):
+    "The peer puts the room each window has there on the tree's keyed pipe, and the owner lays the window out for it."
+    pane, _owner = the_control(pymux)
+
+    async with pymux.running():
+        connection, client_end = open_link(pymux, pane)
+        with fair_anyio.fail_after(5):
+            while connection.peer is None or client_end.keyed is None:
+                await anyio.sleep(0.01)
+        link, keyed = connection.peer, client_end.keyed
+        (session,) = pymux.sessions
+        (window,) = session.arrangement.windows
+        window_id = int(window.window_id)
+        keyed.put(
+            SIZES_KEY,
+            encode_value({Field.CMD: Packet.PEER_SIZES, Field.SIZES: [[window_id, 11, 33]]}, compress=False),
+        )
+        with fair_anyio.fail_after(5):
+            while link not in pymux.planes.peer_rooms:
+                await anyio.sleep(0.01)
+        assert pymux.planes.peer_rooms[link] == {window.window_id: Size(rows=11, columns=33)}
+        assert window.peer_watched
+
+        keyed.put(SIZES_KEY, encode_value({Field.CMD: Packet.PEER_SIZES, Field.SIZES: []}, compress=False))
+        with fair_anyio.fail_after(5):
+            while link in pymux.planes.peer_rooms:
+                await anyio.sleep(0.01)
+        assert not window.peer_watched
         pymux.stop()
 
 

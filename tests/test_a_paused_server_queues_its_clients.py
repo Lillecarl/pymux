@@ -36,7 +36,7 @@ def connect_without_blocking(path: str) -> list[socket.socket]:
 
 
 def test_a_listener_nobody_accepts_on_queues_every_client(tmp_path):
-    listener = bind_and_listen_on_posix_socket(str(tmp_path / "s"), lambda _connection: None)
+    listener = bind_and_listen_on_posix_socket(str(tmp_path / "s"))
     try:
         for one in connect_without_blocking(listener.socket_name):
             one.close()

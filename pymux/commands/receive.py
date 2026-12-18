@@ -14,7 +14,6 @@ from pymux.connection.uploads import receive_into
 
 if TYPE_CHECKING:
     from pymux.connection.files import Files
-    from pymux.connection.uploads import Upload
     from pymux.core.main import Pymux
     from pymux.core.pane import Pane
     from pymux.mirror.files import PeerSender
@@ -42,8 +41,7 @@ def receive(pymux: Pymux, args: argparse.Namespace):
     if not directory.is_dir():
         raise CommandException("%s is not a directory." % (directory,))
 
-    upload = files.ask_for(list(args.paths), "%%%d" % (pane.pane_id,))
-    return wait_for_files(files, upload, directory, pymux)
+    return wait_for_files(files, list(args.paths), "%%%d" % (pane.pane_id,), directory, pymux)
 
 
 def _sender(pymux: Pymux) -> tuple[Pane, Sender]:
@@ -81,7 +79,9 @@ async def _print_listing(pymux: Pymux, files: Sender, directory: str) -> None:
         answer(pymux, name)
 
 
-async def wait_for_files(files: Sender, upload: Upload, directory: Path, pymux: Pymux) -> None:
+async def wait_for_files(files: Sender, paths: list[str], pane: str, directory: Path, pymux: Pymux) -> None:
+    "Ask for `paths`, for `pymux receive` in `pane`, and write each into `directory`; a stop withdraws the request."
+    upload = await files.ask_for(paths, pane)
     try:
         failed = await receive_into(upload, directory, lambda text: answer(pymux, text))
     finally:

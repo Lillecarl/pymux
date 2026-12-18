@@ -12,16 +12,19 @@ frame on as it arrives, and sends back what its viewer says, without
 knowing what a style table is.
 
 **anyio, like the rest of pyterm.** A caller that relays to a browser
-is a web server and already runs a loop, so this is
-`anyio.connect_unix` and nothing else: one bidirectional stream,
-sent and received on.
+is a web server and already runs a loop, so this is one channel of a
+tether session (`dialing.py`): one bidirectional stream, sent and
+received on.
 """
 
 import json
-from typing import Any, AsyncIterator, Dict, List, Optional
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack
+from typing import Any
 
 import anyio
 
+from .dialing import dialing_unix
 from .protocol import END, Field, Framer, Packet
 
 __all__ = ["PaneStream", "StreamRefused"]
@@ -48,25 +51,17 @@ class PaneStream:
     writing one.
     """
 
-    def __init__(
-        self, socket_path: str, pane_id: str, writable: bool = False
-    ) -> None:
+    def __init__(self, socket_path: str, pane_id: str, writable: bool = False) -> None:
         self.socket_path = socket_path
         self.pane_id = pane_id
         self.writable = writable
-        self._stream: Optional[anyio.abc.ByteStream] = None
+        self._stream: anyio.abc.ByteStream | None = None
+        self._session = AsyncExitStack()
         self._framer = Framer()
-        self._ready: List[bytes] = []
+        self._ready: list[bytes] = []
 
-    async def __aenter__(self) -> "PaneStream":
-        await self.open()
-        return self
-
-    async def __aexit__(self, *_exception) -> None:
-        await self.close()
-
-    async def open(self) -> None:
-        self._stream = await anyio.connect_unix(self.socket_path)
+    async def __aenter__(self) -> PaneStream:
+        self._stream = await self._session.enter_async_context(dialing_unix(self.socket_path))
         await self._packet(
             {
                 Field.CMD: Packet.STREAM_PANE,
@@ -74,22 +69,18 @@ class PaneStream:
                 Field.WRITABLE: self.writable,
             }
         )
+        return self
 
-    async def close(self) -> None:
-        if self._stream is None:
-            return
-        try:
-            await self._stream.aclose()
-        except OSError:
-            pass
+    async def __aexit__(self, *_exception) -> None:
         self._stream = None
+        await self._session.aclose()
 
     # -- reading -------------------------------------------------------
 
-    def __aiter__(self) -> AsyncIterator[Dict[str, Any]]:
+    def __aiter__(self) -> AsyncIterator[dict[str, Any]]:
         return self._frames()
 
-    async def _frames(self) -> AsyncIterator[Dict[str, Any]]:
+    async def _frames(self) -> AsyncIterator[dict[str, Any]]:
         """
         Every frame, until the server closes.
 
@@ -110,7 +101,7 @@ class PaneStream:
                 raise StreamRefused(packet.get(Field.DATA, "").strip())
             # "exit" and anything else: the server is finishing.
 
-    async def _next_packet(self) -> Optional[Dict[str, Any]]:
+    async def _next_packet(self) -> dict[str, Any] | None:
         assert self._stream is not None, "the stream is not open"
 
         while True:
@@ -120,7 +111,7 @@ class PaneStream:
                     return json.loads(raw.decode("utf-8"))
             try:
                 data = await self._stream.receive()
-            except anyio.EndOfStream, anyio.ClosedResourceError:
+            except anyio.EndOfStream, anyio.ClosedResourceError, anyio.BrokenResourceError:
                 return None
             self._ready.extend(self._framer.feed(data))
 
@@ -146,7 +137,7 @@ class PaneStream:
         """
         await self.send({"type": "paste", "text": text})
 
-    async def send(self, message: Dict[str, Any]) -> None:
+    async def send(self, message: dict[str, Any]) -> None:
         """
         Send one message as it stands.
 
@@ -155,6 +146,6 @@ class PaneStream:
         """
         await self._packet({Field.CMD: Packet.STREAM_IN, Field.DATA: json.dumps(message)})
 
-    async def _packet(self, packet: Dict[str, Any]) -> None:
+    async def _packet(self, packet: dict[str, Any]) -> None:
         assert self._stream is not None, "the stream is not open"
         await self._stream.send(json.dumps(packet).encode("utf-8") + END)

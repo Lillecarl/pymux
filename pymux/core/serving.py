@@ -18,21 +18,35 @@ from contextlib import contextmanager, suppress
 from typing import TYPE_CHECKING
 
 import anyio
+from libpymux.dialing import LABEL
+from tether.rpc import Calls
+from tether.session import AnyChannel, Channel, Session, SessionLost, SessionServer
 
 from .. import introspect
 from ..client.memory import MemoryClient
+from ..connection.log_asks import answer_log
 from ..connection.server import ServerConnection
 from ..log import logger
+from ..mirror.plugin_messages import plugin_answerer
+from ..mirror.tunnel import TUNNEL_LABEL, serve_tunnel
 from ..pipes import bind_and_listen_on_socket
+from ..pipes.calls import Caller, Method
+from ..pipes.channel import ChannelConnection
 from ..pipes.memory import connect_in_memory
 
 if TYPE_CHECKING:
     from prompt_toolkit.output import ColorDepth
+    from tether.rpc import Handler
 
     from ..pipes.base import PipeConnection
+    from ..pipes.posix import PosixSocketListener
     from .main import Pymux
 
-__all__ = ["Serving"]
+__all__ = ["DELIVER_SECONDS", "Serving"]
+
+#: How long a server that stops, or execs, waits for its clients to read
+#: what it sent them last: the exit packet, the notice of a restart.
+DELIVER_SECONDS = 2.0
 
 
 @contextmanager
@@ -87,12 +101,124 @@ class Serving:
 
     def __init__(self, pymux: Pymux) -> None:
         self.pymux = pymux
+        #: The sessions clients dialed on the socket, while it is served.
+        self.sessions: SessionServer | None = None
+        self._serving: anyio.CancelScope | None = None
 
-    def serve_listener(self) -> None:
-        "Take clients on `listener`, in the server's task group."
+    def serve_listener(self, handover: bytes | None = None) -> None:
+        """
+        Take clients on `listener`, in the server's task group. With
+        `handover`, from the server before an upgrade (`hand_over`), its
+        clients' sessions go on here.
+        """
         if self.pymux.tasks is None or self.pymux.listener is None:
             raise RuntimeError("A listener is served inside `Pymux.running`, once there is one.")
-        self.pymux.tasks.start_soon(self.pymux.listener.serve)
+        self.pymux.tasks.start_soon(self._serve_sessions, self.pymux.listener, handover)
+
+    async def _serve_sessions(self, listener: PosixSocketListener, handover: bytes | None) -> None:
+        "Serve each session a client dials on `listener`. Lillecarl/pyterm#1135."
+        with anyio.CancelScope() as self._serving:
+            await self._serve(listener, handover)
+
+    async def _serve(self, listener: PosixSocketListener, handover: bytes | None) -> None:
+        async with SessionServer.running(handover=handover) as server, anyio.create_task_group() as tasks:
+            self.sessions = server
+            try:
+                for session in [session for session in server.sessions.values() if session.accepted]:
+                    for channel in list(session.channels.values()):
+                        if channel.accepted:
+                            tasks.start_soon(_end_handed_over, channel)
+                    tasks.start_soon(self._accept_channels, session, True)
+                if server.sessions:
+                    logger.info("Serving %d sessions on from the server before.", len(server.sessions))
+                tasks.start_soon(server.serve_all, listener)
+                while True:
+                    tasks.start_soon(self._accept_channels, await server.accept())
+            finally:
+                # `take_back` may have started the next one already.
+                if self.sessions is server:
+                    self.sessions = None
+
+    def freeze(self) -> bytes | None:
+        "What `hand_over` would give now, changing nothing: for the new build's check to read."
+        return None if self.sessions is None else self.sessions.freeze()
+
+    async def announce_handover(self) -> None:
+        """
+        Ask each client and peer to wait for the next build past its
+        linger (`SessionServer.announce_handover`), for at most
+        `DELIVER_SECONDS`. A new build can take long to start, on a cold
+        store or a loaded machine. Lillecarl/pyterm#1140.
+        """
+        if self.sessions is None:
+            return
+        with anyio.move_on_after(DELIVER_SECONDS):
+            await self.sessions.announce_handover()
+
+    def hand_over(self) -> bytes | None:
+        """
+        End every session here, and say what the next server needs to
+        serve them on: give it to `serve_listener`. **No `await` may
+        follow before the exec**: a message sent after this is lost.
+        """
+        return None if self.sessions is None else self.sessions.hand_over()
+
+    def take_back(self, handover: bytes | None) -> None:
+        "Serve again the sessions `hand_over` gave up, when the exec they were for failed."
+        if self._serving is not None:
+            self._serving.cancel()
+        self.serve_listener(handover)
+
+    async def _accept_channels(self, session: Session, handed_over: bool = False) -> None:
+        """
+        Each channel labelled `LABEL` is one client, and each labelled
+        `TUNNEL_LABEL` one tunnel; anything else is no channel of ours.
+        The session's calls are answered meanwhile.
+        """
+        with suppress(SessionLost, anyio.EndOfStream):
+            async with Calls.running(session, self._answers(session)) as calls:
+                while True:
+                    channel = await session.accept()
+                    if channel.label == TUNNEL_LABEL and type(channel) is Channel and self.pymux.tasks is not None:
+                        self.pymux.tasks.start_soon(serve_tunnel, self.pymux, channel)
+                        continue
+                    if channel.label != LABEL or type(channel) is not Channel:
+                        channel.close()
+                        continue
+                    if handed_over:
+                        logger.info("A client connects again on its session %s from the server before.", session.ident)
+                        handed_over = False
+                    self.accept_connection(ChannelConnection(channel, Caller(calls)))
+
+    def _answers(self, session: Session) -> dict[str, Handler]:
+        "The calls a peer link on `session` makes of this server, which answers them as the link's owner."
+        return {
+            Method.PLUGIN: plugin_answerer(self.pymux, lambda: self._host_on(session), dialled=False),
+            Method.LOG: answer_log,
+        }
+
+    def _host_on(self, session: Session) -> str | None:
+        "The host the peer link on `session` names, or None when no link is on it."
+        for link in self.pymux.peer_links():
+            pipe = link.connection.pipe_connection
+            if isinstance(pipe, ChannelConnection) and pipe.channel.session is session:
+                return link.host
+        return None
+
+    async def deliver(self) -> None:
+        """
+        Until each client read what it was sent, for at most
+        `DELIVER_SECONDS`. A send ends once the session holds the
+        message, and a process that exits or execs drops what it holds.
+        """
+        server = self.sessions
+        if server is None:
+            return
+        with anyio.move_on_after(DELIVER_SECONDS):
+            async with anyio.create_task_group() as tasks:
+                for session in list(server.sessions.values()):
+                    for channel in list(session.channels.values()):
+                        tasks.start_soon(_delivered, channel)
 
     def serve_connection(self, connection: ServerConnection) -> None:
         """
@@ -115,7 +241,7 @@ class Serving:
         started this server connects to, and the accepting needs the
         loop that the child starts. `running()` runs the listener.
         """
-        self.pymux.listener = bind_and_listen_on_socket(socket_name, self.accept_connection)
+        self.pymux.listener = bind_and_listen_on_socket(socket_name)
         self.pymux.socket_name = self.pymux.listener.socket_name
 
         # Set session_name according to socket name.
@@ -148,7 +274,7 @@ class Serving:
         # The backlog is the socket's, and a server bound by an older
         # build carries that build's number across every exec.
         sock.listen(BACKLOG)
-        self.pymux.listener = PosixSocketListener(socket_name, sock, self.accept_connection)
+        self.pymux.listener = PosixSocketListener(socket_name, sock)
 
     def accept_connection(self, pipe_connection: PipeConnection) -> None:
         # We have to create a new `context`, because this will be the scope for
@@ -338,3 +464,21 @@ class Serving:
             detach_other_clients=detach_other_clients,
             color_depth=color_depth,
         )
+
+
+async def _end_handed_over(channel: AnyChannel) -> None:
+    """
+    End a connection the server before an upgrade held. What it knew of
+    the client went with it, so the client attaches again, on a new
+    channel. Read to the client's end, for the session to let it go.
+    """
+    channel.close()
+    with suppress(SessionLost, anyio.EndOfStream):
+        while True:
+            await channel.receive()
+
+
+async def _delivered(channel: object) -> None:
+    if isinstance(channel, Channel):
+        with suppress(SessionLost):
+            await channel.delivered()

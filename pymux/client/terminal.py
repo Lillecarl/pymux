@@ -27,6 +27,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 import anyio
+import anyio.lowlevel
 from libpymux.protocol import Field, Message, Mode, Packet
 from libpymux.wire import MSGPACK, encode_json, encode_msgpack
 from prompt_toolkit.input.posix_utils import PosixStdinReader
@@ -38,7 +39,10 @@ from pyte.modes import PrivateMode
 from pyte.sequences.csi import ask_mode, csi
 from pyte.sequences.kitty_graphics import GRAPHICS_START, Action, Delete, GraphicsCommand, GraphicsKey, Quiet
 from pyte.sequences.kitty_keyboard import ask_flags, pop_flags, push_flags, set_flags
+from tether.rpc import Calls
+from tether.session import Channel, LossyChannel, SessionLost
 
+from pymux.audio import SOUND_LABEL, SOUND_OUTBOX
 from pymux.config import client_options_in, find_configs
 from pymux.files import ArrivingFiles, Whole
 from pymux.graphics.graphics import CELL_SIZE_QUERY, RESTORE_CURSOR, SAVE_CURSOR, VERSION_QUERY
@@ -49,8 +53,13 @@ from pymux.style.colors import COLOR_QUERIES, TRUECOLOR_PROBE
 from pymux.utils import nonblocking
 
 from ..connection.client_io import DND_OFF, PASTE_EVENTS_OFF, PIXEL_MOUSE_OFF, REPORTS_OFF
-from ..connection.log_asks import log_answer
+from ..connection.log_asks import answer_log
 from ..connection.packet_table import PacketTable
+from ..connection.uploads import UPLOAD_LABEL
+from ..pipes import base as pipes
+from ..pipes.calls import Method
+from ..pipes.channel import ChannelConnection
+from ..pipes.lossy import LossyPipe
 from .base import Client
 from .browsers import Browsers
 from .clipboard_image import clipboard_image, clipboard_image_now, pastes_an_image
@@ -63,6 +72,8 @@ from .uploads import (
 
 if TYPE_CHECKING:
     from prompt_toolkit.output import ColorDepth
+    from tether.rpc import Handler
+    from tether.session import Session
 
     from pymux.graphics.kitty_frames import Rect
 
@@ -70,7 +81,24 @@ if TYPE_CHECKING:
 
 __all__ = [
     "TerminalClient",
+    "keyboard_readable",
 ]
+
+
+async def keyboard_readable(fd: int) -> None:
+    """
+    Until the person's input side has something to read, or has ended.
+
+    **A file is always readable, and epoll refuses one.** `attach <
+    /dev/null` gives the loop a descriptor it cannot watch, and the wait
+    raised `PermissionError`: the client failed with code 1 where an
+    ended stdin is a detach. `select` takes a file. Lillecarl/pyterm#421.
+    """
+    try:
+        await anyio.wait_readable(fd)
+    except PermissionError:
+        await anyio.lowlevel.checkpoint()
+
 
 #: Does the terminal hold a frame back until it is complete? A terminal
 #: that does answers that it knows the mode; one that does not answers
@@ -246,6 +274,9 @@ class TerminalClient(Client):
     #: The sound of the server, where this machine can play it. A
     #: subclass that carries it sets it. Lillecarl/pyterm#659.
     audio: AudioClient | None = None
+    #: The lossy channel the server carries sound and echoes on, while
+    #: one is open (`accept_channels`). Lillecarl/pyterm#1135.
+    sound: LossyPipe | None = None
 
     #: Every real client answers the server's ping. The server drops a
     #: client that stops answering, and only one that said it answers,
@@ -705,17 +736,75 @@ class TerminalClient(Client):
         # An older server says no reason.
         self.restart_why = str(packet.get(Field.MESSAGE) or RESTARTING)
 
-    @_PACKETS.handles(Packet.ECHO)
-    def _on_echo(self, packet: Message) -> None:
-        # The server measures the round trip that sizes the sound
-        # buffers: the answer goes at once, before anything else.
-        # Lillecarl/pyterm#659.
-        self.send_packet({Field.CMD: Packet.ECHO, Field.TIME: packet.get(Field.TIME)})
-
-    @_PACKETS.handles(Packet.SOUND, Packet.AUDIO, Packet.LATENCY, Packet.MICROPHONE)
+    @_PACKETS.handles(Packet.AUDIO, Packet.LATENCY, Packet.MICROPHONE)
     def _on_sound(self, packet: Message) -> None:
         if self.audio is not None:
             self.audio.heard(packet)
+
+    def answers(self) -> dict[str, Handler]:
+        """
+        The calls the server makes of this client: what only this machine
+        reads. `show-log -t` reads its log (Lillecarl/pyterm#936), and a
+        completion of `pymux receive` lists a directory (Lillecarl/pyterm#747).
+        """
+        return {Method.LOG: answer_log, Method.LIST_FILES: self.sending_files.answer_names}
+
+    async def answer_calls(self, session: Session) -> None:
+        "Answer the server's calls on `session` until the attachment ends."
+        async with Calls.running(session, self.answers()):
+            await anyio.sleep_forever()
+
+    async def accept_channels(self, session: Session) -> None:
+        """
+        Take each channel the server opens on `session` until the
+        attachment ends: a sound channel, whose newest one carries what
+        this side sends, or a request for files (`SendingFiles.serve`).
+        Any other closes.
+        """
+        async with anyio.create_task_group() as tasks:
+            while True:
+                try:
+                    channel = await session.accept()
+                except anyio.EndOfStream, SessionLost:
+                    return
+                if channel.label == SOUND_LABEL and isinstance(channel, LossyChannel) and self.audio is not None:
+                    channel.hold(SOUND_OUTBOX)
+                    tasks.start_soon(self._read_sound, LossyPipe(channel))
+                elif channel.label == UPLOAD_LABEL and type(channel) is Channel:
+                    tasks.start_soon(self.sending_files.serve, ChannelConnection(channel))
+                else:
+                    channel.close()
+
+    async def _read_sound(self, pipe: LossyPipe) -> None:
+        self.sound = pipe
+        try:
+            while True:
+                packet = await pipe.receive()
+                if packet.get(Field.CMD) == Packet.ECHO:
+                    # The server measures the round trip that sizes the
+                    # sound buffers: the answer goes at once.
+                    pipe.send({Field.CMD: Packet.ECHO, Field.TIME: packet.get(Field.TIME)})
+                elif self.audio is not None:
+                    self.audio.heard(packet)
+        except pipes.BrokenPipeError:
+            pass
+        finally:
+            if self.sound is pipe:
+                self.sound = None
+            pipe.close()
+
+    def _sent_as_sound(self, packet: Message) -> bool:
+        """
+        Whether `packet` is the microphone's sound, which goes on the sound
+        channel or nowhere. Call it on the loop's thread.
+        """
+        if packet.get(Field.CMD) != Packet.SOUND:
+            return False
+        pipe = self.sound
+        if pipe is not None:
+            with contextlib.suppress(pipes.BrokenPipeError):
+                pipe.send(packet)
+        return True
 
     @_PACKETS.handles(Packet.PING)
     def _on_ping(self, packet: Message) -> None:
@@ -752,24 +841,6 @@ class TerminalClient(Client):
             self._save(arrived)
         elif arrived is not None:
             self.send_packet({Field.CMD: Packet.FILE_SAVED, Field.MESSAGE: arrived})
-
-    @_PACKETS.handles(Packet.SEND_FILES)
-    def _on_send_files(self, packet: Message) -> None:
-        self.sending_files.asked(packet)
-
-    @_PACKETS.handles(Packet.FILES_WITHDRAWN)
-    def _on_files_withdrawn(self, packet: Message) -> None:
-        self.sending_files.withdrawn(str(packet.get(Field.REQUEST) or ""))
-
-    @_PACKETS.handles(Packet.LIST_FILES)
-    def _on_list_files(self, packet: Message) -> None:
-        self.sending_files.listing_asked(packet)
-
-    @_PACKETS.handles(Packet.REPORT_LOG)
-    def _on_report_log(self, packet: Message) -> None:
-        # `show-log -t` on the server: this machine's log, which the
-        # server cannot read. Lillecarl/pyterm#936.
-        self.sending_files.off_the_loop(lambda: log_answer(packet), self.send_packet)
 
     @_PACKETS.handles(Packet.KITTY_TRANSFER)
     def _on_kitty_transfer(self, packet: Message) -> None:

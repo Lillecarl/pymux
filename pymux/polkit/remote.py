@@ -2,8 +2,10 @@
 A polkit request across a peer link, for a person who reaches the
 owner's panes through a server of their own. Lillecarl/pyterm#1094.
 
-The owner holds the request and its conversation. It sends the peer the
-whole request each time it changes (`ask_packet`), and the peer keeps a
+The owner holds the request and its conversation. It puts the whole
+request on the tree's keyed pipe each time it changes (`ask_packet`,
+under `polkit_key`), and removes the key when the request ends, so the
+peer sees only the newest state of each. The peer keeps a
 `RemoteRequest` that its clients' boxes draw as they draw one of its
 own. What the person does goes back as a `PolkitReply`, the answer with
 it. So the password crosses the link once, inside its SSH, and goes on
@@ -14,7 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 from libpymux.protocol import Field, Message, Packet, PolkitReply
 
@@ -24,10 +26,36 @@ if TYPE_CHECKING:
     from ..ids import PaneId
     from .requests import Request
 
-__all__ = ["RemoteRequest", "Shown", "ask_packet", "done_packet", "remote_of", "reply_packet", "update"]
+__all__ = [
+    "POLKIT_ANSWERERS_KEY",
+    "RemoteRequest",
+    "Shown",
+    "ask_packet",
+    "polkit_ident",
+    "polkit_key",
+    "remote_of",
+    "reply_packet",
+    "update",
+]
+
+#: The key on the tree's pipe (`mirror.tree.TREE_LABEL`) under which the
+#: peer says whether anybody there may answer.
+POLKIT_ANSWERERS_KEY: Final = "polkit-answerers"
+#: What starts the key of each request the owner shows the peer.
+_KEY_PREFIX: Final = "polkit/"
 
 #: What a box draws: one of this server's requests, or one a peer link carried.
 type Shown = Request | RemoteRequest
+
+
+def polkit_key(ident: str) -> str:
+    "The key of one request on the tree's pipe: its whole state, and a remove when it ends."
+    return _KEY_PREFIX + ident
+
+
+def polkit_ident(key: str) -> str | None:
+    "The request `key` names, or None for a key of something else."
+    return key.removeprefix(_KEY_PREFIX) if key.startswith(_KEY_PREFIX) else None
 
 
 def ask_packet(request: Request) -> Message:
@@ -48,10 +76,6 @@ def ask_packet(request: Request) -> Message:
         packet[Field.PROMPT] = request.asking.text
         packet[Field.ECHO] = request.asking.echo
     return packet
-
-
-def done_packet(ident: str) -> Message:
-    return {Field.CMD: Packet.POLKIT_DONE, Field.REQUEST: ident}
 
 
 def reply_packet(ident: str, reply: PolkitReply, answer: str = "") -> Message:
@@ -85,7 +109,7 @@ class RemoteRequest:
     pane_id: PaneId | None = None
     #: A remote request has no process here to name.
     subject_pid: int | None = None
-    #: Set by `polkit-done` only; a request a peer holds is open.
+    #: A request a peer holds is open: it ends when the owner removes its key.
     outcome: None = None
 
     @property

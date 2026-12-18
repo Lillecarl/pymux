@@ -784,6 +784,11 @@ class Pymux:
             try:
                 yield
             finally:
+                if self.done.is_set():
+                    # A server that stopped lets its clients read their
+                    # exit first. Lillecarl/pyterm#1135.
+                    with anyio.CancelScope(shield=True):
+                        await self.serving.deliver()
                 # Every task of this server ends with the scope,
                 # including the auto refresh above, which never ends
                 # on its own.

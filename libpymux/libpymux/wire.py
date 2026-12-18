@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import json
 from compression import zstd
-from typing import Any
+from typing import Any, Final
 
 import ormsgpack
 
@@ -38,8 +38,10 @@ __all__ = [
     "Compressor",
     "PacketReader",
     "choose",
+    "decode_value",
     "encode_json",
     "encode_msgpack",
+    "encode_value",
     "turned_to",
 ]
 
@@ -68,6 +70,26 @@ def encode_msgpack(packet: Any) -> bytes:
     # without this. 0.46 us a packet against 0.12, measured.
     message = ormsgpack.packb(packet, option=ormsgpack.OPT_NON_STR_KEYS)
     return len(message).to_bytes(_LENGTH, "big") + message
+
+
+def encode_value(packet: Any, compress: bool) -> bytes:
+    """
+    One packet as a keyed pipe's value: msgpack with no length, since the
+    pipe frames each value, and one zstd frame of it with `compress`.
+    """
+    message = ormsgpack.packb(packet, option=ormsgpack.OPT_NON_STR_KEYS)
+    return zstd.compress(message, level=_LEVEL) if compress else message
+
+
+def decode_value(value: bytes) -> Any:
+    "The packet `encode_value` made. A zstd frame starts with its magic number, and a msgpack map never does."
+    if value.startswith(_ZSTD_MAGIC):
+        value = zstd.decompress(value)
+    return ormsgpack.unpackb(value)
+
+
+#: The first bytes of every zstd frame (RFC 8878, 3.1.1).
+_ZSTD_MAGIC: Final = b"\x28\xb5\x2f\xfd"
 
 
 def turned_to(packet: Message) -> str | None:

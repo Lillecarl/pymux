@@ -44,6 +44,7 @@ from test_kittys_clipboard import hear_the_pane
 from test_kittys_clipboard import osc as kitty_osc
 from test_snapshot import _Copied
 from test_ssh_client import create_ssh_server
+from test_the_link_comes_back import restart_as_an_exec
 
 from pymux.answer import Answer, current_answer
 from pymux.client import reconnect as reconnect_module
@@ -668,7 +669,7 @@ async def test_the_link_counts_what_crosses_it(two_servers):
     control = here.terminal.terminal_control
     await until(lambda: "counted on the way" in "".join(rows_of(control)), "the mirror follows the owner")
     (link,) = owner.peer_links()
-    sent = link.connection.pipe_connection
+    sent = link
     await until(
         lambda: peer.peers.bytes_down == sent.bytes_out,
         "every byte sent arrives",
@@ -1222,33 +1223,32 @@ async def test_receive_there_asks_the_person_who_attaches_here(two_servers, tmp_
     Lillecarl/pyterm#949.
     """
     from libpymux.objects import Server
+    from libpymux.wire import encode_json
     from test_a_pane_asks_for_a_file import parts_of
 
     from pymux.connection.files import Files
+    from pymux.connection.uploads import UPLOAD_LABEL, done_packet
+    from pymux.pipes.memory import connect_in_memory
 
     owner, peer, client = two_servers
     there, _here = await shown_here(owner, peer, client)
-    asked: list[dict] = []
     client.client.sends_files = True
     client.client.files = Files(client.client)
-    client.client.connection.send_packet = asked.append
+    client.client.connection.pipe_connection, person = connect_in_memory()
 
     source = tmp_path / "report.txt"
     source.write_bytes(b"from the person's machine")
     into = tmp_path / "into"
     into.mkdir()
 
-    def send_files() -> dict | None:
-        return next((packet for packet in asked if packet[Field.CMD] == Packet.SEND_FILES), None)
-
     async def the_person() -> None:
-        await until(lambda: send_files() is not None, "the client here is asked", seen=lambda: asked)
-        packet = send_files()
-        assert packet is not None and packet[Field.PATHS] == ["~/report.txt"]
-        request = packet[Field.REQUEST]
-        for part in parts_of(request, source, "~/report.txt"):
-            client.client.files.took_part(part)
-        client.client.files.took_part({Field.CMD: Packet.UPLOAD_DONE, Field.REQUEST: request})
+        label, pipe = await person.accept_beside()
+        assert label == UPLOAD_LABEL
+        packet = await pipe.read()
+        assert packet[Field.CMD] == Packet.SEND_FILES and packet[Field.PATHS] == ["~/report.txt"]
+        for part in [*parts_of(source, "~/report.txt"), done_packet()]:
+            await pipe.write(encode_json(part))
+        pipe.close()
 
     with fair_anyio.fail_after(10):
         async with anyio.create_task_group() as tasks:
@@ -1259,6 +1259,55 @@ async def test_receive_there_asks_the_person_who_attaches_here(two_servers, tmp_
     assert said.exit_code == 0, said
     assert (into / "report.txt").read_bytes() == b"from the person's machine"
     assert not peer.peers.by_address[owner.socket_name].relays.held
+
+
+async def test_a_receive_there_that_stops_withdraws_the_question_here(two_servers):
+    "The owner closes the request's connection, and the peer closes the one to its client. Lillecarl/pyterm#1135."
+    from pymux.connection.files import Files
+    from pymux.connection.uploads import UPLOAD_LABEL
+    from pymux.pipes.base import BrokenPipeError
+    from pymux.pipes.memory import connect_in_memory
+
+    owner, peer, client = two_servers
+    there, _here = await shown_here(owner, peer, client)
+    client.client.sends_files = True
+    client.client.files = Files(client.client)
+    client.client.connection.pipe_connection, person = connect_in_memory()
+    (link,) = owner.peer_links()
+    sender = link.files.sender(there)
+    with fair_anyio.fail_after(10):
+        upload = await sender.ask_for(["~/report.txt"], "%1")
+        label, pipe = await person.accept_beside()
+        assert label == UPLOAD_LABEL
+        assert (await pipe.read())[Field.PATHS] == ["~/report.txt"]
+        sender.stop_waiting(upload)
+        with pytest.raises(BrokenPipeError):
+            await pipe.read()
+        await until(
+            lambda: not peer.peers.by_address[owner.socket_name].relays.held and not client.client.files.uploads,
+            "the peer lets the request go",
+        )
+
+
+async def test_a_completion_of_receive_there_lists_the_directory_of_the_person_here(two_servers):
+    "The owner calls the peer, and the peer asks the client of the pane. Lillecarl/pyterm#949, Lillecarl/pyterm#1135."
+    from pymux.connection.files import Files
+
+    owner, peer, client = two_servers
+    there, _here = await shown_here(owner, peer, client)
+    client.client.sends_files = True
+    client.client.files = Files(client.client)
+    asked: list[str] = []
+
+    async def names_in(path: str) -> list[str]:
+        asked.append(path)
+        return ["a/", "b"]
+
+    client.client.files.names_in = names_in
+    (link,) = owner.peer_links()
+    with fair_anyio.fail_after(10):
+        assert await link.files.sender(there).names_in("~/x") == ["a/", "b"]
+    assert asked == ["~/x"]
 
 
 async def test_a_window_shown_again_draws_once_its_mirror_caught_up(two_servers, monkeypatch):
@@ -1437,6 +1486,8 @@ async def test_a_pane_says_the_owner_restarts_until_its_link_is_back(two_servers
     await link.say_restarting(30.0, "pymux is being upgraded.")
     await until(lambda: dialled.restart is not None, "the peer hears the owner restarts")
     link.detach_and_close()
+    # A next server that knows not the session, as after `kill-server -r`.
+    await restart_as_an_exec(owner, keeping_sessions=False)
     await until(lambda: here.notice is not None, "the pane says the link is gone")
     assert here.notice[0] == "pymux lost the server on %s." % (dialled.server,)
     assert here.notice[1] == "pymux is being upgraded."
@@ -1580,6 +1631,27 @@ async def test_a_refused_key_stops_the_redial(two_servers):
     assert len(tries) == 1
     assert here.notice is not None and here.notice[1] == "Permission denied"
     assert here.notice[-1] == "`connect %s` tries again." % (owner.socket_name,)
+
+
+async def test_a_link_goes_on_on_the_session_an_upgraded_owner_kept(two_servers):
+    "The next server serves the link's session on and ends the connection: the peer links again beside it. Lillecarl/pyterm#1135."
+    owner, peer, client = two_servers
+    there, here = await shown_here(owner, peer, client)
+    (link,) = links_of(owner)
+    (dialled,) = peer.peers.by_address.values()
+    session = dialled._last_session
+
+    await link.say_restarting(30.0, "pymux is being upgraded.")
+    await until(lambda: dialled.restart is not None, "the peer hears the owner restarts")
+    await restart_as_an_exec(owner, keeping_sessions=True)
+
+    await until(lambda: any(one is not link for one in links_of(owner)), "the peer links again")
+    assert dialled._last_session == session, "the peer dialed a new session"
+    there.terminal.terminal_control.feed_output("after the upgrade")
+    await until(
+        lambda: rows_of(here.terminal.terminal_control) == rows_of(there.terminal.terminal_control),
+        "the mirror follows the owner again",
+    )
 
 
 async def test_a_peer_waits_out_an_owner_that_restarts(two_servers):

@@ -861,7 +861,7 @@ class ClientState:
 
         async def wait() -> None:
             try:
-                await connection.pipe_connection.drained()
+                await connection.pipe_connection.writable()
             finally:
                 self._waiting_for_drain = False
             self.app.invalidate()

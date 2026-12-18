@@ -12,10 +12,9 @@ from __future__ import annotations
 import base64
 import json
 import os
-import socket
-import threading
 
 import pytest
+from fake_server import FakeServer
 from libpymux import (
     CommandError,
     Connection,
@@ -36,51 +35,6 @@ from pymux.grammar import parse
 
 # ----------------------------------------------------------------------
 # A server that says what a test tells it to say.
-
-
-class FakeServer:
-    """
-    A unix socket that answers one command and closes, the way the
-    real server does.
-    """
-
-    def __init__(self, path, answers):
-        self.path = str(path)
-        self.answers = list(answers)
-        self.asked = []
-        self.packets = []
-        self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.socket.bind(self.path)
-        self.socket.listen(8)
-        self.thread = threading.Thread(target=self._serve, daemon=True)
-        self.thread.start()
-
-    def _serve(self):
-        while True:
-            try:
-                connection, _ = self.socket.accept()
-            except OSError:
-                return
-            with connection:
-                data = b""
-                while b"\0" not in data:
-                    chunk = connection.recv(4096)
-                    if not chunk:
-                        return
-                    data += chunk
-                packet = json.loads(data.split(b"\0", 1)[0].decode("utf-8"))
-                self.asked.append(packet["data"])
-                self.packets.append(packet)
-
-                answer = self.answers.pop(0) if self.answers else ("", "", 0)
-                out, err, code = answer
-                for kind, text in (("out", out), ("err", err)):
-                    if text:
-                        connection.sendall(json.dumps({"cmd": kind, "data": text}).encode() + b"\0")
-                connection.sendall(json.dumps({"cmd": "exit", "code": code}).encode() + b"\0")
-
-    def close(self):
-        self.socket.close()
 
 
 @pytest.fixture

@@ -2,12 +2,12 @@
 The owner's side of a peer link: one connection from another server,
 which mirrors any number of this server's panes.
 
-**One link per peer, not one connection per pane.** Everything a peer
-hears of this server travels on it: the mirrors, and what is not a
-pane's screen at all. One writer drains one queue. A mirror's frame
-waits in it as a mark and is built when the writer reaches it
-(`MirrorSource.frame`), so a peer that cannot keep up holds up the link
-and is then sent the newest page.
+**One link per peer, and connections beside it.** Each mirror's frames
+go on its own connection (`MirrorSource.run`), so a pane that cannot
+keep up holds up nothing else. The tree and each pane's program status
+go on one keyed pipe (`TREE_LABEL`), where a newer value takes the
+place of one the peer has not taken. The rest travels on the link: one
+writer drains one queue. Lillecarl/pyterm#1135.
 """
 
 from __future__ import annotations
@@ -16,8 +16,9 @@ import base64
 import socket
 import time
 from collections import deque
+from contextlib import suppress
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Final, NamedTuple
+from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple
 
 import anyio
 from libpymux.protocol import (
@@ -30,7 +31,7 @@ from libpymux.protocol import (
     capabilities_in_common,
     capabilities_named,
 )
-from libpymux.wire import MSGPACK_ZSTD, choose, encode_json, encode_msgpack
+from libpymux.wire import MSGPACK_ZSTD, choose, decode_value, encode_json, encode_msgpack, encode_value
 from prompt_toolkit.data_structures import Size
 from ptterm import Terminal
 from pyte.keep import Keep
@@ -39,7 +40,6 @@ from pyte.mouse import MODIFIERS, MouseAction, MouseBits, MouseButton, MouseInpu
 from pyte.osc import Osc, color_base_of
 from pyte.sequences.kitty_clipboard import b64
 
-from ..connection.log_asks import LogAsks, log_answer
 from ..connection.packet_table import PacketTable
 from ..connection.recording import recordings_directory
 from ..enums import Woke
@@ -47,25 +47,29 @@ from ..ids import PaneId, WindowId
 from ..layout.geometry import size_the_panes_of
 from ..log import logger
 from ..pipes.base import BrokenPipeError
+from ..polkit.remote import POLKIT_ANSWERERS_KEY, polkit_key
 from ..style.style import DEFAULT_THEME
 from ..terminals import PeerTerminal
 from ..wayland.wayland import CompositorChild
 from ..wayland.window_pane import WindowWidget
-from .clipboard_asks import ClipboardAsks
 from .copying import place_of
 from .files import LinkFiles
-from .plugin_messages import PluginAsks, plugin_answer
 from .source import MirrorSource
 from .traffic import Side, Traffic
-from .tree import Tree, tree_of
+from .tree import SIZES_KEY, TERMINAL_KEY, TREE_KEY, TREE_LABEL, Tree, status_key, tree_of
 from .window_source import MirrorWindowSource
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from pyte.kitty_clipboard import ClipboardWrite
     from pyte.sequences.kitty_dnd import DndPacket
 
     from pymux.connection.server import ServerConnection
     from pymux.core.pane import Pane
+
+    from ..pipes.base import PipeConnection
+    from ..pipes.keyed import KeyedPipe
 
 __all__ = ["PeerLink"]
 
@@ -82,21 +86,10 @@ TREE_SETTLE = 0.05
 TREE_EVERY = 2.0
 
 
-class _TreeTurn:
-    "Where the tree goes in a link's queue: built when the writer reaches it."
-
-
-_TREE_TURN: Final = _TreeTurn()
-
-
 class _Queued(NamedTuple):
-    """
-    One entry of a link's queue: a packet, or the mirror whose frame or
-    the tree that is built when its turn comes; whether the stream turns
-    to zstd after it; its kind; and when it went in.
-    """
+    "One entry of a link's queue: a packet; whether the stream turns to zstd after it; its kind; and when it went in."
 
-    entry: MirrorSource | _TreeTurn | bytes
+    entry: bytes
     compress_after: bool
     kind: str
     at: float
@@ -119,6 +112,8 @@ class PeerLink:
         "sources": Keep.DROPPED,
         "windows": Keep.DROPPED,
         "_queue": Keep.DROPPED,
+        "wire": Keep.DROPPED,
+        "mirrors_sent": Keep.DROPPED,
         "_ready": Keep.DROPPED,
         "terminal": Keep.DROPPED,
         "last_used": Keep.DROPPED,
@@ -128,18 +123,18 @@ class PeerLink:
         "_tree_changed": Keep.DROPPED,
         "_tree_sent": Keep.DROPPED,
         "_answer_owed": Keep.DROPPED,
-        "_tree_queued": Keep.DROPPED,
+        "tree_pipe": Keep.DROPPED,
+        "_watched": Keep.DROPPED,
         "traffic": Keep.DROPPED,
         "_program_status_sent": Keep.DROPPED,
         "host": Keep.DROPPED,
-        "log_asks": Keep.DROPPED,
-        "plugin_asks": Keep.DROPPED,
-        "clipboard_asks": Keep.DROPPED,
         "files": Keep.DROPPED,
         # The peer reports its table again on the next link.
         "forwards": Keep.DROPPED,
         # And whether anybody there answers polkit.
         "polkit_answerers": Keep.DROPPED,
+        # The polkit agent shows the next link its requests again.
+        "_polkit": Keep.DROPPED,
     }
 
     def __init__(
@@ -153,19 +148,17 @@ class PeerLink:
         self.connection = connection
         #: The machine of the peer, as its `peer` said; "" from one without `Capability.LOGS`.
         self.host = host
-        #: The `show-log -p` requests that wait for the peer. Lillecarl/pyterm#936.
-        self.log_asks = LogAsks(self.queue)
-        #: The plugin messages that wait for the peer. Lillecarl/pyterm#988.
-        self.plugin_asks = PluginAsks(self.queue)
-        self.clipboard_asks = ClipboardAsks(self.queue)
         #: The `pymux receive` requests that wait for the peer's client. Lillecarl/pyterm#949.
-        self.files = LinkFiles(self.queue)
+        self.files = LinkFiles(connection.pipe_connection)
         #: What the peer forwards for this server, as it last reported
         #: (`Capability.FORWARDS`). Lillecarl/pyterm#976.
         self.forwards: list[dict[str, Any]] = []
         #: Whether anybody at the peer may answer a polkit request, as
         #: the peer last said (`Capability.POLKIT`). Lillecarl/pyterm#1094.
         self.polkit_answerers = False
+        #: The polkit requests this link shows, by id, as put on the tree's
+        #: pipe: they go on again when a pipe opens.
+        self._polkit: dict[str, Message] = {}
         #: The version of the link both sides speak (`peer_version`).
         self.version = version
         #: What both sides named, or what `version` implies when the
@@ -184,18 +177,24 @@ class PeerLink:
         self._tree_changed = anyio.Event()
         self._tree_sent: tuple[Tree, list[tuple[int, int, int]]] | None = None
         self._answer_owed = False
-        # The queue holds the tree's turn (`_send_trees`).
-        self._tree_queued = False
+        #: The keyed pipe of the tree and the program status, once open (`_send_trees`).
+        self.tree_pipe: KeyedPipe | None = None
+        #: Set once the peer asked for the sessions (`watch`).
+        self._watched = anyio.Event()
         #: The version of each pane's records this peer was sent.
         self._program_status_sent: dict[PaneId, int] = {}
         self._queue: deque[_Queued] = deque()
         self._ready = anyio.Event()
         #: What the link carried, by kind (`link_traffic`).
         self.traffic = Traffic(host or "a peer", Side.SERVED)
+        #: The bytes the mirrors' connections that ended sent (`bytes_out`).
+        self.mirrors_sent = 0
 
         # The `wire` packet goes first in this queue, so nothing encoded
         # after the turn can be written before it.
         wire = choose(offered, connection.pipe_connection.can_compress)
+        #: What the link turned to, which each mirror's connection turns to too.
+        self.wire = wire if connection.encode is encode_json else None
         if wire is not None and connection.encode is encode_json:
             self._put(encode_json({Field.CMD: Packet.WIRE, Field.WIRE: wire}), Packet.WIRE, wire == MSGPACK_ZSTD)
             connection.encode = encode_msgpack
@@ -214,17 +213,28 @@ class PeerLink:
         "Whether the link carries `capability`."
         return capability in self.capabilities
 
+    @property
+    def bytes_out(self) -> int:
+        "What the link and the mirrors' connections beside it sent, as the wire carried it."
+        sources = [*self.sources.values(), *self.windows.values()]
+        live = sum(source.pipe.bytes_out for source in sources if source.pipe is not None)
+        tree = self.tree_pipe.bytes_out if self.tree_pipe is not None else 0
+        return self.connection.pipe_connection.bytes_out + self.mirrors_sent + live + tree
+
     def queue(self, packet: Message) -> None:
         "Encode a packet now and queue it behind the others."
         encoded = self.connection.encode(packet)
         self.traffic.queued(packet.get(Field.CMD), len(encoded))
         self._put(encoded, packet.get(Field.CMD))
 
-    def queue_frame(self, source: MirrorSource) -> None:
-        "Queue a frame of `source`, built when the writer reaches it."
-        self._put(source, Packet.MIRROR_FRAME)
+    async def turn(self, pipe: PipeConnection) -> Callable[[Message], bytes]:
+        "Turn a mirror's connection to the link's format, and say how to encode for it."
+        if self.wire is None:
+            return encode_json
+        await pipe.write(encode_json({Field.CMD: Packet.WIRE, Field.WIRE: self.wire}), self.wire == MSGPACK_ZSTD)
+        return encode_msgpack
 
-    def _put(self, entry: MirrorSource | _TreeTurn | bytes, kind: object, compress_after: bool = False) -> None:
+    def _put(self, entry: bytes, kind: object, compress_after: bool = False) -> None:
         self._queue.append(_Queued(entry, compress_after, str(kind), time.monotonic()))
         self._ready.set()
 
@@ -238,6 +248,7 @@ class PeerLink:
             # A peer whose machine slept leaves this link a ghost that
             # still sizes the panes it watched. Lillecarl/pyterm#879.
             self.connection.spawn(self.connection.watch_liveness(self.ping))
+        self.connection.spawn(self._send_trees())
         try:
             while not self.connection.closed:
                 if not self._queue:
@@ -245,15 +256,7 @@ class PeerLink:
                     self._ready = anyio.Event()
                     continue
                 queued = self._queue.popleft()
-                entry = queued.entry
-                if isinstance(entry, MirrorSource):
-                    encoded = self._frame_of(entry)
-                elif isinstance(entry, _TreeTurn):
-                    encoded = self._tree_now()
-                else:
-                    encoded = entry
-                if encoded is None:
-                    continue
+                encoded = queued.entry
                 self.traffic.sent(queued.kind, len(encoded))
                 await self.connection.write_encoded(encoded, queued.compress_after)
                 self.traffic.written(
@@ -264,18 +267,6 @@ class PeerLink:
         finally:
             logger.info("A peer link ends, after mirroring %d panes.", len(self.sources))
             self.close()
-
-    def _frame_of(self, source: MirrorSource) -> bytes | None:
-        if self.sources.get(source.pane.pane_id) is not source:
-            return None
-        try:
-            packet = source.frame()
-            return None if packet is None else self.connection.encode(packet)
-        except Exception:
-            # One pane whose page cannot be sent ends its own mirror, not the link.
-            logger.exception("Sending pane %s to a peer failed.", source.pane.pane_id)
-            self.lost(source)
-            return None
 
     def hears(self, pane: Pane) -> bool:
         "Whether the OSC sequences of `pane` go to this peer."
@@ -312,18 +303,29 @@ class PeerLink:
         the process drops records with no report. Lillecarl/pyterm#930.
         """
         statuses = getattr(pane.screen, "program_status", None)
-        if not self.can(Capability.PROGRAM_STATUS) or statuses is None or not self.hears(pane):
+        pipe = self.tree_pipe
+        if pipe is None or not self.can(Capability.PROGRAM_STATUS) or statuses is None or not self.hears(pane):
+            # `_send_trees` sends every pane's once the pipe opens.
             return
         if self._program_status_sent.get(pane.pane_id, 0) == statuses.version:
             return
         self._program_status_sent[pane.pane_id] = statuses.version
-        self.queue(
+        self._put_value(
+            pipe,
+            status_key(int(pane.pane_id)),
             {
                 Field.CMD: Packet.MIRROR_PROGRAM_STATUS,
                 Field.PANE_ID: int(pane.pane_id),
                 Field.DATA: [record.payload() for record in statuses.records.values()],
-            }
+            },
         )
+
+    def _put_value(self, pipe: KeyedPipe, key: str, packet: Message) -> None:
+        "Put `packet` on the tree's pipe under `key`. A pipe that went takes nothing more, and the link goes with it."
+        value = encode_value(packet, compress=self.wire == MSGPACK_ZSTD)
+        self.traffic.sent(packet.get(Field.CMD), len(value))
+        with suppress(BrokenPipeError):
+            pipe.put(key, value)
 
     def pane_wrote(self, pane: Pane, write: ClipboardWrite, text: str | None) -> None:
         """
@@ -400,9 +402,21 @@ class PeerLink:
     def _on_polkit_answer(self, packet: Message) -> None:
         self.connection.pymux.polkit.link_replied(self, packet)
 
-    @_PACKETS.handles(Packet.POLKIT_ANSWERERS)
     def _on_polkit_answerers(self, packet: Message) -> None:
         self.connection.pymux.polkit.link_answerers(self, packet)
+
+    def show_polkit(self, ident: str, packet: Message) -> None:
+        "Put a polkit request's whole state for the peer, its `polkit-ask` (`Polkit`)."
+        self._polkit[ident] = packet
+        if self.tree_pipe is not None:
+            self._put_value(self.tree_pipe, polkit_key(ident), packet)
+
+    def polkit_ended(self, ident: str) -> None:
+        "The peer shows a polkit request no more."
+        self._polkit.pop(ident, None)
+        if self.tree_pipe is not None:
+            with suppress(BrokenPipeError):
+                self.tree_pipe.remove(polkit_key(ident))
 
     def tree_changed(self) -> None:
         "Something the tree holds may have changed (`Pymux.invalidate`)."
@@ -420,24 +434,60 @@ class PeerLink:
 
     async def _send_trees(self) -> None:
         """
-        Send the tree, and again after each change to it, until the
-        connection goes. **The queue holds one turn for the tree, never
-        a tree**: the writer builds it when the turn comes, so a link
-        slower than the changes carries the newest tree and no backlog
-        of old ones, and a key behind them waits for one tree at most.
+        Open the tree's pipe, and once the peer watches, put the tree on
+        it, and again after each change, until the connection goes. A
+        peer slower than the changes gets the newest tree and no backlog
+        of old ones, and nothing on the link waits behind a tree.
         """
-        while not self.connection.closed:
-            if not self._tree_queued:
-                self._tree_queued = True
-                self._put(_TREE_TURN, Packet.TREE)
-            with anyio.move_on_after(TREE_EVERY):
-                await self._tree_changed.wait()
-            self._tree_changed = anyio.Event()
-            await anyio.sleep(TREE_SETTLE)
+        try:
+            self.tree_pipe = pipe = await self.connection.pipe_connection.open_keyed_beside(TREE_LABEL)
+        except BrokenPipeError:
+            return
+        try:
+            async with anyio.create_task_group() as tasks:
+                tasks.start_soon(self._read_peer_puts, pipe)
+                for pane in list(self.connection.pymux.panes_by_id.values()):
+                    self.send_program_status(pane)
+                for ident, packet in list(self._polkit.items()):
+                    self._put_value(pipe, polkit_key(ident), packet)
+                await self._watched.wait()
+                while not self.connection.closed:
+                    packet = self._tree_now()
+                    if packet is not None:
+                        self._put_value(pipe, TREE_KEY, packet)
+                        # Put after the tree, which has the panes to put them on.
+                        for pane in list(self.connection.pymux.panes_by_id.values()):
+                            self.send_program_status(pane)
+                    with anyio.move_on_after(TREE_EVERY):
+                        await self._tree_changed.wait()
+                    self._tree_changed = anyio.Event()
+                    await anyio.sleep(TREE_SETTLE)
+                tasks.cancel_scope.cancel()
+        finally:
+            pipe.close()
+            self.tree_pipe = None
+            self.mirrors_sent += pipe.bytes_out
 
-    def _tree_now(self) -> bytes | None:
-        "The tree the writer sends at its turn, or None when the peer has it and owes no answer."
-        self._tree_queued = False
+    async def _read_peer_puts(self, pipe: KeyedPipe) -> None:
+        "Take what the peer puts on the tree's pipe: the room it has for each window, and what its terminals say."
+        takers = {
+            SIZES_KEY: self._on_sizes,
+            TERMINAL_KEY: self._on_terminal,
+            POLKIT_ANSWERERS_KEY: self._on_polkit_answerers,
+        }
+        with suppress(BrokenPipeError):
+            while True:
+                key, value = await pipe.receive()
+                take = takers.get(key)
+                if take is None or value is None:
+                    continue
+                packet = decode_value(value)
+                if isinstance(packet, dict):
+                    self.traffic.received(packet.get(Field.CMD))
+                    take(packet)
+
+    def _tree_now(self) -> Message | None:
+        "The tree as it stands, or None when the peer has it and owes no answer."
         pymux = self.connection.pymux
         tree = tree_of(pymux)
         owed, self._answer_owed = self._answer_owed, False
@@ -455,19 +505,13 @@ class PeerLink:
             return None
         self._size_the_panes()
         self._tree_sent = (tree, sizes)
-        encoded = self.connection.encode(
-            {
-                Field.CMD: Packet.TREE,
-                Field.SERVER: socket.gethostname().partition(".")[0],
-                Field.SERVER_ID: pymux.server_id,
-                Field.ROWS: tree,
-                Field.SIZES: [list(size) for size in sizes],
-            }
-        )
-        # Queued now, so they go after the tree, which has the panes to put them on.
-        for pane in list(pymux.panes_by_id.values()):
-            self.send_program_status(pane)
-        return encoded
+        return {
+            Field.CMD: Packet.TREE,
+            Field.SERVER: socket.gethostname().partition(".")[0],
+            Field.SERVER_ID: pymux.server_id,
+            Field.ROWS: tree,
+            Field.SIZES: [list(size) for size in sizes],
+        }
 
     def close(self) -> None:
         for source in self.sources.values():
@@ -475,14 +519,13 @@ class PeerLink:
         for window in self.windows.values():
             window.stop()
         self.windows.clear()
+        if self.tree_pipe is not None:
+            self.tree_pipe.close()
         viewed = bool(self.sources)
         self.sources.clear()
         self._queue.clear()
         self._ready.set()
         self._sized({})
-        self.log_asks.gone()
-        self.plugin_asks.gone()
-        self.clipboard_asks.gone()
         self.files.gone()
         self.connection.pymux.browsers.link_gone(self)
         self.connection.pymux.drag_and_drop.link_gone(self)
@@ -518,40 +561,6 @@ class PeerLink:
 
     def _source_of(self, packet: Message) -> MirrorSource | None:
         return self.sources.get(PaneId(int(packet.get(Field.PANE_ID, -1))))
-
-    @_PACKETS.handles(Packet.REPORT_LOG)
-    def _on_report_log(self, packet: Message) -> None:
-        async def answer() -> None:
-            self.queue(await anyio.to_thread.run_sync(log_answer, packet))
-
-        self.connection.spawn(answer())
-
-    @_PACKETS.handles(Packet.LOG)
-    def _on_log(self, packet: Message) -> None:
-        self.log_asks.answered(packet)
-
-    @_PACKETS.handles(Packet.PLUGIN_ASK)
-    def _on_plugin_ask(self, packet: Message) -> None:
-        async def reply() -> None:
-            self.queue(await plugin_answer(self.connection.pymux, packet, self.host, dialled=False))
-
-        self.connection.spawn(reply())
-
-    @_PACKETS.handles(Packet.PLUGIN_ANSWER)
-    def _on_plugin_answer(self, packet: Message) -> None:
-        self.plugin_asks.answered(packet)
-
-    @_PACKETS.handles(Packet.CLIPBOARD_ANSWER)
-    def _on_clipboard_text(self, packet: Message) -> None:
-        self.clipboard_asks.answered(packet)
-
-    @_PACKETS.handles(Packet.PEER_UPLOAD)
-    def _on_upload(self, packet: Message) -> None:
-        self.files.took_part(packet)
-
-    @_PACKETS.handles(Packet.PEER_FILES_LISTED)
-    def _on_files_listed(self, packet: Message) -> None:
-        self.files.listed(packet)
 
     @_PACKETS.handles(Packet.MIRROR_CLIPBOARD_IMAGE)
     def _on_clipboard_image(self, packet: Message) -> None:
@@ -801,7 +810,6 @@ class PeerLink:
                 return True
         return False
 
-    @_PACKETS.handles(Packet.PEER_SIZES)
     def _on_sizes(self, packet: Message) -> None:
         self._sized(
             {
@@ -852,7 +860,7 @@ class PeerLink:
     def _on_watch(self, packet: Message) -> None:
         if not self.watching:
             self.watching = True
-            self.connection.spawn(self._send_trees())
+            self._watched.set()
 
     @_PACKETS.handles(Packet.MIRROR_FOCUS)
     def _on_focus(self, packet: Message) -> None:
@@ -861,7 +869,6 @@ class PeerLink:
             source.focused = bool(packet.get(Field.FOCUSED))
             self.connection.pymux.focus.sync_panes()
 
-    @_PACKETS.handles(Packet.PEER_TERMINAL)
     def _on_terminal(self, packet: Message) -> None:
         cell_size = packet.get(Field.CELL_SIZE)
         color_base = packet.get(Field.COLOR_BASE)

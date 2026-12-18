@@ -12,6 +12,7 @@ import io
 
 import anyio
 import pytest
+from fairclock import anyio as fair_anyio
 from prompt_toolkit.application.current import set_app
 from prompt_toolkit.data_structures import Size
 from prompt_toolkit.input import create_pipe_input
@@ -169,13 +170,23 @@ async def test_link_traffic_reads_both_ends_of_the_link(two_servers):
     owner, peer, client = two_servers
     await linked(owner, peer, client, on_the_mirror=True)
 
-    answer = await ask(peer, "SELECT server, side, direction, kind, packets, bytes FROM link_traffic", {}, 0, 100)
-    rows = {
-        (server, side, direction, kind): (packets, size) for server, side, direction, kind, packets, size in answer.rows
-    }
-    packets, size = rows[(owner.socket_name, "served", "sent", "tree")]
+    async def counts() -> dict:
+        answer = await ask(peer, "SELECT server, side, direction, kind, packets, bytes FROM link_traffic", {}, 0, 100)
+        return {
+            (server, side, direction, kind): (packets, size)
+            for server, side, direction, kind, packets, size in answer.rows
+        }
+
+    # A send counts when the session takes it, before the other end read
+    # it: a tree can be on its way. Lillecarl/pyterm#1135.
+    with fair_anyio.fail_after(5):
+        while True:
+            rows = await counts()
+            packets, size = rows[(owner.socket_name, "served", "sent", "tree")]
+            if rows.get(("", "dialled", "received", "tree"), (0, None))[0] >= packets:
+                break
+            await anyio.sleep(0.01)
     assert packets >= 1 and size > 0, rows
-    assert rows[("", "dialled", "received", "tree")][0] >= packets, rows
     assert rows[("", "dialled", "sent", "watch")][1] > 0, rows
 
     queues = await ask(peer, "SELECT server, side, waiting, longest_wait FROM link_queues ORDER BY server", {}, 0, 10)

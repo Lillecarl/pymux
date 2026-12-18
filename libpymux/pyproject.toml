@@ -7,7 +7,7 @@
 # that test without depending on the thing above it.
 #
 # **The dependency list is the whole point of the split.** A program
-# that drives a server gets a socket, a JSON message and platformdirs.
+# that drives a server gets a tether session, a JSON message and platformdirs.
 # It does not get prompt_toolkit, ptterm or the parser, which is what
 # installing pymux for the library cost before. pymux takes this
 # package; nothing here takes pymux.
@@ -33,6 +33,10 @@ dependencies = [
     # 26x faster than json across encode and decode, and no escapes.
     # `wire.py`, Lillecarl/pyterm#635.
     "ormsgpack>=1.12.0",
+    # The session a caller dials, which outlives the carrier under it:
+    # `dialing.py`. It brings h2 and msgspec, and no toolkit.
+    # Lillecarl/pyterm#1135.
+    "tether",
 ]
 
 [project.urls]

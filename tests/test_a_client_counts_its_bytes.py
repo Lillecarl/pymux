@@ -10,11 +10,6 @@ Lillecarl/pyterm#679.
 
 from __future__ import annotations
 
-import socket
-
-import anyio
-import pytest
-from fairclock import anyio as fair_anyio
 from libpymux.wire import encode_json
 from prompt_toolkit.data_structures import Size
 from session import once, over_connection
@@ -22,7 +17,6 @@ from session import once, over_connection
 from pymux.answer import Answer
 from pymux.introspect import traffic
 from pymux.pipes.memory import connect_in_memory
-from pymux.pipes.posix import PosixSocketConnection
 
 SIZE = Size(rows=24, columns=80)
 
@@ -35,48 +29,6 @@ async def test_a_memory_pipe_counts_both_ends():
 
     assert (client_end.bytes_out, server_end.bytes_in) == (len(frame), len(frame))
     assert (client_end.bytes_in, server_end.bytes_out) == (0, 0)
-
-
-@pytest.fixture
-def pair():
-    server, client = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
-    client.setblocking(False)
-    connection = PosixSocketConnection(server)
-    yield connection, client
-    connection.close()
-    client.close()
-
-
-async def _take(client: socket.socket) -> bytes:
-    "Everything the socket holds now, once it holds something."
-    await anyio.wait_readable(client)
-    taken = b""
-    while True:
-        try:
-            chunk = client.recv(1 << 20)
-        except BlockingIOError:
-            return taken
-        taken += chunk
-
-
-async def test_a_socket_counts_what_the_wire_carried(pair):
-    "After zstd: what a metered link pays for, not the frame."
-    connection, client = pair
-    with fair_anyio.fail_after(10):
-        await connection.write(encode_json({"cmd": "ok"}), compress_after=True)
-        frame = encode_json({"cmd": "out", "data": "x" * 100_000})
-        await connection.write(frame)
-        carried = b""
-        while len(carried) < connection.bytes_out:
-            carried += await _take(client)
-
-        client.send(b"typed")
-        while connection.bytes_in == 0:
-            connection._reader.feed(await connection._read_chunk())
-
-    assert connection.bytes_out == len(carried)
-    assert connection.bytes_out < len(frame)
-    assert connection.bytes_in == len(b"typed")
 
 
 async def _lines(session, command) -> list[str]:

@@ -29,7 +29,7 @@ from libpymux.protocol import (
     capabilities_named,
     peer_upgrade,
 )
-from libpymux.wire import MSGPACK, MSGPACK_ZSTD, PacketReader, encode_json
+from libpymux.wire import MSGPACK, MSGPACK_ZSTD, PacketReader, decode_value, encode_json, encode_value
 from prompt_toolkit.application.current import set_app
 from prompt_toolkit.clipboard import ClipboardData
 from pyte.keep import Keep
@@ -40,6 +40,8 @@ from pyte.sequences.file_transfer import Malformed as TransferMalformed
 from pyte.sequences.file_transfer import TransferCommand
 from pyte.sequences.kitty_clipboard import strict_b64decode
 from pyte.sequences.kitty_dnd import DndPacket, Malformed
+from tether.rpc import Calls
+from tether.session import Channel, KeyedChannel, SessionLost
 
 from ..client.defaults import is_ssh_url
 from ..client.forwards import Forwards
@@ -47,23 +49,30 @@ from ..client.reconnect import link_ended_notice, link_notice, peer_link_may_com
 from ..client.relink import Relink, Restarting, Wait
 from ..client.ssh_requests import added, forward_in, forwards_packet, removed
 from ..commands import CommandException
-from ..connection.log_asks import LogAsks, log_answer
+from ..connection.log_asks import answer_log
+from ..connection.uploads import UPLOAD_LABEL, NamesAsked, NamesListed
 from ..core.forwarding import Direction, Forward, question
 from ..enums import Clipboard, Woke
 from ..graphics.kitty_frames import decoders
 from ..log import logger
 from ..options.tables import PeerCopyRow, PeerPlaceRow
+from ..pipes.base import BrokenPipeError
+from ..pipes.calls import Caller, Method, decode, encode
+from ..pipes.channel import ChannelConnection
+from ..pipes.keyed import ChannelKeyed, KeyedPipe
+from ..polkit.remote import polkit_ident
 from ..wayland.browsers import BrowserRefused
 from ..wayland.window_pane import WindowWidget
-from .clipboard_asks import clipboard_answer
+from .clipboard_asks import clipboard_answerer
 from .copying import place_of
-from .dial import abort, dial, dial_beside, ssh_connection_of
+from .dial import PeerStream, abort, dial, dial_beside, ssh_connection_of
 from .files import Relays
-from .plugin_messages import PluginAsks, plugin_answer
+from .plugin_messages import plugin_answerer
 from .program import HOLD_FOR_FRESH, RemoteProgram
 from .rows import server_label
+from .source import PANE_LABEL
 from .traffic import Side, Traffic
-from .tree import MirrorTree, chosen_routes
+from .tree import SIZES_KEY, TERMINAL_KEY, TREE_LABEL, MirrorTree, chosen_routes
 from .tunnel import Tunnels
 
 if TYPE_CHECKING:
@@ -73,6 +82,7 @@ if TYPE_CHECKING:
     from prompt_toolkit.data_structures import Size
     from pyte.keys.events import KeyProfile
     from pyte.mouse import MouseInput
+    from tether.rpc import Handler
 
     from ..connection.client_state import ClientState
     from ..core.main import Pymux
@@ -330,6 +340,13 @@ class Peers:
 PLACE_KEPT = 30.0
 
 
+class _Kept:
+    "The owner serves the link's session on after an upgrade: the next connection goes on it."
+
+
+_KEPT = _Kept()
+
+
 class ReturningPlace:
     "Where a client was on a mirrored session before this server upgraded: the owner's ids."
 
@@ -442,6 +459,10 @@ class Peer:
         "address": Keep.REBUILT,
         "connect_with": Keep.REBUILT,
         "sinks": Keep.DROPPED,
+        "_panes": Keep.DROPPED,
+        "_held_status": Keep.DROPPED,
+        "_tree_pipe": Keep.DROPPED,
+        "_puts": Keep.DROPPED,
         "told": Keep.DROPPED,
         "copies": Keep.DROPPED,
         "connected": Keep.DROPPED,
@@ -462,10 +483,11 @@ class Peer:
         "scope": Keep.DROPPED,
         "relink": Keep.DROPPED,
         "_waiting": Keep.DROPPED,
-        "log_asks": Keep.DROPPED,
-        "plugin_asks": Keep.DROPPED,
+        "caller": Keep.DROPPED,
         "relays": Keep.DROPPED,
         "_tasks": Keep.DROPPED,
+        "_sessions": Keep.DROPPED,
+        "_last_session": Keep.DROPPED,
         # The listeners end with this process; `browser.open` asks again.
         "forwards": Keep.REBUILT,
         "browsers": Keep.DROPPED,
@@ -475,6 +497,14 @@ class Peer:
         self.address = address
         self.connect_with = connect_with
         self.sinks: dict[int, MirrorSink | RemoteWindow] = {}
+        #: The connection that carries each mirror's frames now (`_read_pane`).
+        self._panes: dict[int, ChannelConnection] = {}
+        #: Program status the owner sent for a pane the tree does not hold yet (`_read_tree`).
+        self._held_status: dict[int, Message] = {}
+        #: The tree's pipe of the link now, which carries `_puts` back.
+        self._tree_pipe: KeyedPipe | None = None
+        #: What this side put on the tree's pipe, by key: each new tree pipe gets it all.
+        self._puts: dict[str, Message] = {}
         #: What this side told the owner and still holds, which every
         #: new link hears again (`_hello`).
         self.told = Told(self.send)
@@ -491,7 +521,7 @@ class Peer:
         #: What the link carried, by kind (`link_traffic`).
         self.traffic = Traffic(address, Side.DIALLED)
         #: The link's stream while it is up, which a stream beside it starts from.
-        self.stream: anyio.abc.ByteStream | None = None
+        self.stream: PeerStream | None = None
         #: The owner said which versions of the link it speaks, and they meet ours.
         self.accepted = False
         #: The version of the link both sides speak, once accepted.
@@ -512,12 +542,10 @@ class Peer:
         #: What `disconnect` cancels to end `run`, while it runs.
         self.scope: anyio.CancelScope | None = None
         self._waiting = _PaneWaiting(self)
-        #: The `show-log -p` requests that wait for the owner. Lillecarl/pyterm#936.
-        self.log_asks = LogAsks(self.send)
-        #: The plugin messages that wait for the owner. Lillecarl/pyterm#988.
-        self.plugin_asks = PluginAsks(self.send)
+        #: The calls this side makes of the owner, over the current connection.
+        self.caller = Caller(None)
         #: The owner's `pymux receive` requests that a client here answers. Lillecarl/pyterm#949.
-        self.relays = Relays(pymux, self.send)
+        self.relays = Relays(pymux, lambda pane_id: self.tree.panes.get(pane_id))
         #: The ports the owner asked this side to forward, on the SSH
         #: connection of the link, as an SSH client holds its own.
         #: Lillecarl/pyterm#976.
@@ -527,11 +555,20 @@ class Peer:
         self.browsers: dict[str, str] = {}
         #: The scope of the link while it is up.
         self._tasks: anyio.abc.TaskGroup | None = None
+        #: Where the session of each link runs, while `run` holds them.
+        self._sessions: anyio.abc.TaskGroup | None = None
+        #: The session of the last link: the next one replaces it.
+        self._last_session: str | None = None
+        #: How many carriers the session had run over when the owner said
+        #: it restarts: a later one is the next server's.
+        self._carriers_at_restart = 0
+        #: Set when that count is taken.
+        self._restart_heard = anyio.Event()
         #: The link while it is gone, as an SSH client's (`relink`). A
         #: sleep here breaks only a link that crosses the network.
-        self.relink: Relink[anyio.abc.ByteStream] = Relink(
+        self.relink: Relink[PeerStream] = Relink(
             self._waiting,
-            dial=lambda timeout: dial(self.address, timeout, **self.connect_with),
+            dial=lambda timeout: dial(self.address, timeout, self._hosting(), self._last_session, **self.connect_with),
             abort=abort,
             watch_sleep=is_ssh_url(address),
             may_come_back=peer_link_may_come_back,
@@ -721,13 +758,30 @@ class Peer:
 
     def tell_sizes(self, sizes: dict[int, Size]) -> None:
         "Tell the owner the room each of its windows has here, when that changed."
-        self.told.say(
-            ("sizes",),
+        self.say_keyed(
+            SIZES_KEY,
             {
                 Field.CMD: Packet.PEER_SIZES,
                 Field.SIZES: [[window_id, size.rows, size.columns] for window_id, size in sorted(sizes.items())],
             },
         )
+
+    def say_keyed(self, key: str, packet: Message) -> None:
+        "Put `packet` under `key` on the tree's pipe, and on each tree pipe after, unless it is what was put already."
+        if self._puts.get(key) == packet:
+            return
+        self._puts[key] = packet
+        self._put(key, packet)
+
+    def _put(self, key: str, packet: Message) -> None:
+        pipe = self._tree_pipe
+        if pipe is None:
+            return
+        encoded = encode_value(packet, compress=False)
+        with suppress(BrokenPipeError):
+            pipe.put(key, encoded)
+            self.traffic.sent(packet.get(Field.CMD), len(encoded))
+            self.tree.pymux.peers.bytes_up += len(key) + len(encoded)
 
     @property
     def watching(self) -> bool:
@@ -748,8 +802,8 @@ class Peer:
 
     def tell_terminal(self, terminal: PeerTerminal) -> None:
         "Tell the owner what the terminals here say, when it changed (`Terminals.tell_peers`)."
-        self.told.say(
-            ("terminal",),
+        self.say_keyed(
+            TERMINAL_KEY,
             {
                 Field.CMD: Packet.PEER_TERMINAL,
                 Field.CELL_SIZE: None if terminal.cell_size is None else list(terminal.cell_size),
@@ -776,7 +830,7 @@ class Peer:
         if self.stream is None:
             raise CommandException("the link to %s is down" % (self.address,))
         reply = Reply()
-        async with await dial_beside(self.address, self.stream) as stream:
+        async with await dial_beside(self.stream) as stream:
             await stream.send(
                 command_packet(text, None if pane_id is None else str(pane_id), None, targets, forwarded=for_a_person)
             )
@@ -800,14 +854,25 @@ class Peer:
         self.running = True
         try:
             with anyio.CancelScope() as self.scope:
-                await self._run()
+                async with anyio.create_task_group() as sessions:
+                    self._sessions = sessions
+                    try:
+                        await self._dial_and_hold()
+                    finally:
+                        self._sessions = None
+                        sessions.cancel_scope.cancel()
         finally:
             self.scope = None
             self.running = False
 
-    async def _run(self) -> None:
+    def _hosting(self) -> anyio.abc.TaskGroup:
+        if self._sessions is None:
+            raise RuntimeError("A link is dialed inside `run`.")
+        return self._sessions
+
+    async def _dial_and_hold(self) -> None:
         try:
-            stream = await dial(self.address, None, **self.connect_with)
+            stream = await dial(self.address, None, self._hosting(), **self.connect_with)
         except Exception as error:
             self.error = why(error)
             logger.warning("Could not reach the server at %s: %s", self.address, self.error)
@@ -829,8 +894,23 @@ class Peer:
             pane.notice = lines
         self.tree.pymux.invalidate(Woke.TREE_MIRRORED)
 
-    async def _hold(self, stream: anyio.abc.ByteStream) -> Exception | None:
-        "Hold one link until it goes: why it went, or None when the owner refused it, so dialling again is no use."
+    async def _hold(self, stream: PeerStream) -> Exception | None:
+        """
+        Hold one link until it goes: why it went, or None when the owner
+        refused it, so dialling again is no use. An owner that upgrades
+        serves the session on and ends the connection: the next one goes
+        beside it. Lillecarl/pyterm#1135.
+        """
+        try:
+            while True:
+                lost = await self._hold_connection(stream)
+                if not isinstance(lost, _Kept):
+                    return lost
+        finally:
+            await stream.aclose()
+
+    async def _hold_connection(self, stream: PeerStream) -> Exception | _Kept | None:
+        "Hold the link's current connection until it goes: what `_hold` answers, or `_Kept`."
         self._send, self._receive = anyio.create_memory_object_stream[_Outgoing](math.inf)
         self.accepted = False
         self.error = None
@@ -838,37 +918,56 @@ class Peer:
         self.connected = True
         self.stream = stream
         self.tree.pymux.peers.reroute()
+        self._last_session = stream.stream.session.ident
         self._hello()
         refused: str | None = None
         lost: Exception = ConnectionResetError("the server closed the link")
+        ended = False
         # This runs in the server's own scope: what it raises would end
         # every client, so the link's trouble stays the link's.
         try:
-            async with stream, anyio.create_task_group() as tasks:
+            async with (
+                Calls.running(stream.stream.session, self._answers()) as calls,
+                anyio.create_task_group() as tasks,
+            ):
+                self.caller = Caller(calls)
                 self._tasks = tasks
                 tasks.start_soon(self._write, stream)
-                reader = PacketReader()
-                while refused is None:
-                    try:
-                        data = await stream.receive()
-                    except (anyio.EndOfStream, anyio.BrokenResourceError, anyio.ClosedResourceError) as error:
-                        if str(error):
-                            lost = ConnectionResetError(str(error))
-                        break
-                    self.tree.pymux.peers.bytes_down += len(data)
-                    for packet in reader.feed(data):
-                        self.traffic.received(packet.get(Field.CMD))
-                        if self.accepted:
-                            self._take(packet)
-                            continue
-                        refused = self._refusal(packet)
-                        if refused is not None:
+                tasks.start_soon(self._accept_panes, stream, tasks)
+                # The carrier of an owner that said it restarts going ends the
+                # reading, as the connection's end does: the next server ends
+                # it only once it serves.
+                self._restart_heard = anyio.Event()
+                reading = anyio.CancelScope()
+                tasks.start_soon(self._until_the_old_owner_goes, stream, reading)
+                with reading:
+                    reader = PacketReader()
+                    while refused is None:
+                        try:
+                            data = await stream.receive()
+                        except anyio.EndOfStream:
+                            ended = True
                             break
-                        if self.accepted and self.can(Capability.FORWARDS):
-                            tasks.start_soon(self._forwards_back, stream)
-                        if self.accepted:
-                            # Whether anybody here answers the owner's polkit requests.
-                            self.tree.pymux.polkit.tell_owners()
+                        except (anyio.BrokenResourceError, anyio.ClosedResourceError) as error:
+                            if str(error):
+                                lost = ConnectionResetError(str(error))
+                            break
+                        self.tree.pymux.peers.bytes_down += len(data)
+                        for packet in reader.feed(data):
+                            self.traffic.received(packet.get(Field.CMD))
+                            if self.accepted:
+                                self._take(packet)
+                                continue
+                            refused = self._refusal(packet)
+                            if refused is not None:
+                                break
+                            if self.accepted and self.can(Capability.FORWARDS):
+                                tasks.start_soon(self._forwards_back, stream)
+                            if self.accepted:
+                                # Whether anybody here answers the owner's polkit requests.
+                                self.tree.pymux.polkit.tell_owners()
+                if reading.cancelled_caught:
+                    ended = True
                 if refused is not None:
                     self.error = refused
                     logger.warning("The link to %s cannot work: %s", self.address, refused)
@@ -882,8 +981,7 @@ class Peer:
             self.tree.pymux.peers.reroute()
             self.stream = None
             self._tasks = None
-            self.log_asks.gone()
-            self.plugin_asks.gone()
+            self.caller.gone()
             self.relays.gone()
             self.tree.pymux.polkit.owner_gone(self)
             self._send.close()
@@ -894,10 +992,106 @@ class Peer:
             self.say(None)
             return None
         if self.restart is not None:
+            if ended:
+                # Over each pane, as a client draws it, until the first frame of the next connection.
+                self._waiting.show(self.restart[0], max(0.0, self.restart[1] - anyio.current_time()), None, True)
+            if ended and await stream.next_connection(self._carriers_at_restart, self.restart[1]):
+                logger.info("The link to %s goes on, on the session the server kept.", self.address)
+                return _KEPT
             # An owner that said it restarts is waited for until its window ends.
             lost = Restarting(*self.restart)
         logger.info("The link to %s went: %s", self.address, why(lost))
         return lost
+
+    async def _until_the_old_owner_goes(self, stream: PeerStream, reading: anyio.CancelScope) -> None:
+        await self._restart_heard.wait()
+        with suppress(SessionLost):
+            await stream.stream.session.wait_for_carrier_end(self._carriers_at_restart)
+        reading.cancel()
+
+    async def _accept_panes(self, stream: PeerStream, tasks: anyio.abc.TaskGroup) -> None:
+        """
+        Read each connection the owner opens beside the link: a mirror's
+        (`MirrorSource.run`), the tree's, or a request for the files of
+        the person here (`Relays`).
+        """
+        with suppress(SessionLost, anyio.EndOfStream):
+            while True:
+                channel = await stream.stream.session.accept()
+                if channel.label == PANE_LABEL and type(channel) is Channel:
+                    tasks.start_soon(self._read_pane, ChannelConnection(channel))
+                elif channel.label == UPLOAD_LABEL and type(channel) is Channel:
+                    tasks.start_soon(self.relays.relay, ChannelConnection(channel))
+                elif channel.label == TREE_LABEL and type(channel) is KeyedChannel:
+                    tasks.start_soon(self._read_tree, ChannelKeyed(channel))
+                else:
+                    channel.close()
+
+    async def _read_tree(self, pipe: KeyedPipe) -> None:
+        """
+        Take the tree and each pane's program status until the pipe ends.
+        A status can arrive before a tree that has its pane, so it waits
+        in `_held_status` for the tree. This side's `_puts` go back on it.
+        """
+        self._tree_pipe = pipe
+        for key, packet in list(self._puts.items()):
+            self._put(key, packet)
+        try:
+            while True:
+                before = pipe.bytes_in
+                key, value = await pipe.receive()
+                self.tree.pymux.peers.bytes_down += pipe.bytes_in - before
+                if value is None:
+                    ended = polkit_ident(key)
+                    if ended is not None:
+                        self.tree.pymux.polkit.remote_done(self, ended)
+                    continue
+                packet = decode_value(value)
+                if not isinstance(packet, dict):
+                    continue
+                self.traffic.received(packet.get(Field.CMD))
+                if packet.get(Field.CMD) == Packet.MIRROR_PROGRAM_STATUS:
+                    pane_id = packet.get(Field.PANE_ID)
+                    if isinstance(pane_id, int) and pane_id not in self.tree.panes:
+                        self._held_status[pane_id] = packet
+                        continue
+                self._take(packet)
+                if packet.get(Field.CMD) == Packet.TREE:
+                    for pane_id in [each for each in self._held_status if each in self.tree.panes]:
+                        self._take(self._held_status.pop(pane_id))
+        except BrokenPipeError:
+            pass
+        finally:
+            pipe.close()
+            if self._tree_pipe is pipe:
+                self._tree_pipe = None
+
+    async def _read_pane(self, pipe: ChannelConnection) -> None:
+        """
+        Take one mirror's frames until its connection ends. Its first frame
+        names the pane, and a newer connection of that pane wins: the
+        mirror stopped and started again, and the newer one sends the
+        whole page.
+        """
+        pane_id: int | None = None
+        try:
+            while True:
+                before = pipe.bytes_in
+                packet = await pipe.read()
+                self.tree.pymux.peers.bytes_down += pipe.bytes_in - before
+                self.traffic.received(packet.get(Field.CMD))
+                named = packet.get(Field.PANE_ID)
+                if pane_id is None and isinstance(named, int):
+                    pane_id = named
+                    self._panes[pane_id] = pipe
+                if pane_id is not None and self._panes.get(pane_id) is pipe:
+                    self._take(packet)
+        except BrokenPipeError:
+            pass
+        finally:
+            pipe.close()
+            if pane_id is not None and self._panes.get(pane_id) is pipe:
+                del self._panes[pane_id]
 
     async def _write(self, stream: anyio.abc.ByteStream) -> None:
         # A send that fails ends the link the read loop is holding.
@@ -910,14 +1104,20 @@ class Peer:
                 self.traffic.written(time.monotonic() - outgoing.at, waiting, None)
         await stream.aclose()
 
-    async def _answer_log(self, packet: Message) -> None:
-        self.send(await anyio.to_thread.run_sync(log_answer, packet))
+    def _answers(self) -> dict[str, Handler]:
+        "The calls the owner makes of this side."
+        return {
+            Method.PLUGIN: plugin_answerer(self.tree.pymux, lambda: self.address, dialled=True),
+            Method.LOG: answer_log,
+            Method.CLIPBOARD: clipboard_answerer(self.tree.pymux),
+            Method.LIST_FILES: self._answer_names,
+        }
 
-    async def _answer_plugin(self, packet: Message) -> None:
-        self.send(await plugin_answer(self.tree.pymux, packet, self.address, dialled=True))
-
-    async def _answer_clipboard(self, packet: Message) -> None:
-        self.send(await clipboard_answer(self.tree.pymux, packet))
+    async def _answer_names(self, payload: bytes) -> bytes:
+        "The owner completes `pymux receive` in a mirrored pane: its client here lists the directory."
+        asked = decode(payload, NamesAsked)
+        pane = self.tree.panes.get(asked.pane_id) if asked.pane_id is not None else None
+        return encode(NamesListed(await self.relays.names_in(pane, asked.path)))
 
     def _refusal(self, packet: Message) -> str | None:
         """
@@ -962,35 +1162,17 @@ class Peer:
         if packet.get(Field.CMD) == Packet.PING:
             self.send({Field.CMD: Packet.PONG})
             return
-        if packet.get(Field.CMD) == Packet.REPORT_LOG:
-            if self._tasks is not None:
-                self._tasks.start_soon(self._answer_log, packet)
-            return
-        if packet.get(Field.CMD) == Packet.LOG:
-            self.log_asks.answered(packet)
-            return
-        if packet.get(Field.CMD) == Packet.PLUGIN_ASK:
-            if self._tasks is not None:
-                self._tasks.start_soon(self._answer_plugin, packet)
-            return
-        if packet.get(Field.CMD) == Packet.PLUGIN_ANSWER:
-            self.plugin_asks.answered(packet)
-            return
-        if packet.get(Field.CMD) == Packet.CLIPBOARD_ASK:
-            if self._tasks is not None:
-                self._tasks.start_soon(self._answer_clipboard, packet)
-            return
         if packet.get(Field.CMD) == Packet.POLKIT_ASK:
             self.tree.pymux.polkit.remote_asked(self, packet)
-            return
-        if packet.get(Field.CMD) == Packet.POLKIT_DONE:
-            self.tree.pymux.polkit.remote_done(self, packet)
             return
         if packet.get(Field.CMD) == Packet.RESTARTING:
             self.restart = (
                 str(packet.get(Field.MESSAGE) or "the server restarts"),
                 anyio.current_time() + float(packet.get(Field.WAIT) or 0),
             )
+            if self.stream is not None:
+                self._carriers_at_restart = self.stream.stream.session.carriers
+                self._restart_heard.set()
             return
         if packet.get(Field.CMD) == Packet.TREE:
             if packet.get(Field.SERVER):
@@ -1030,16 +1212,6 @@ class Peer:
                     str(packet.get(Field.DATA, "")),
                     acts=bool(packet.get(Field.ACTS, True)),
                 )
-            return
-        if packet.get(Field.CMD) in (Packet.MIRROR_SEND_FILES, Packet.MIRROR_LIST_FILES):
-            pane = self.tree.panes.get(pane_id) if isinstance(pane_id, int) else None
-            if packet.get(Field.CMD) == Packet.MIRROR_SEND_FILES:
-                self.relays.send_files(pane, packet)
-            elif self._tasks is not None:
-                self._tasks.start_soon(self.relays.list_files, pane, packet)
-            return
-        if packet.get(Field.CMD) == Packet.MIRROR_FILES_WITHDRAWN:
-            self.relays.withdrawn(packet)
             return
         if packet.get(Field.CMD) == Packet.MIRROR_PROGRAM_STATUS:
             pane = self.tree.panes.get(pane_id) if isinstance(pane_id, int) else None
@@ -1142,7 +1314,7 @@ class Peer:
             raise CommandException("The link to %s is no SSH connection, so it forwards nothing." % (self.address,))
         return connection
 
-    async def _forwards_back(self, stream: anyio.abc.ByteStream) -> None:
+    async def _forwards_back(self, stream: PeerStream) -> None:
         "Open what was forwarded on the link's new connection, and tell the owner, which keeps no copy across a link."
         connection = ssh_connection_of(stream)
         if connection is None:

@@ -19,7 +19,11 @@ The order:
    costs only what the programs wrote since. **No `await` between the
    pause and the write**, so no pane is read after the write that
    describes it.
-5. Answer the caller, make every carried fd inheritable, and exec.
+5. Answer the caller, hand the clients' tether sessions over into a
+   file beside the snapshot (`sessions_of`), make every carried fd
+   inheritable, and exec. The new build serves the sessions on and ends
+   each connection they held, so each client attaches again on the
+   session it kept. Lillecarl/pyterm#1135.
 
 Only the fds `carried` names cross the exec: each pane's master, each
 running job's master or pipes, and the listening socket. The new image
@@ -50,6 +54,7 @@ from typing import TYPE_CHECKING
 import anyio
 from libpymux.sockets import socket_directory
 from ptyhost.backends.posix import PosixBackend
+from tether.session import read_handover
 
 from .. import introspect, log
 from ..commands import CommandException
@@ -117,6 +122,8 @@ async def upgrade(pymux: Pymux, command: list[str], close_windows: bool = False)
     path = Path(socket_directory()) / ("pymux.core.upgrade.%d.sqlite" % os.getpid())
     written = Snapshot(path)
     paused = False
+    handed_over: bytes | None = None
+    handed = False
     # Each step's time, logged as it ends: a loaded test's upgrade spent
     # 14 s neither running nor waiting for a CPU. Lillecarl/pyterm#1000.
     step = _Steps()
@@ -135,7 +142,11 @@ async def upgrade(pymux: Pymux, command: list[str], close_windows: bool = False)
         try:
             written.write(pymux)
             step("snapshot written")
-            await _check(command, written.partial, close_windows)
+            _write_private(sessions_of(written.partial), pymux.serving.freeze())
+            try:
+                await _check(command, written.partial, close_windows)
+            finally:
+                sessions_of(written.partial).unlink(missing_ok=True)
             step("new build checked")
             for connection in list(pymux.connections):
                 client = connection.client
@@ -167,12 +178,29 @@ async def upgrade(pymux: Pymux, command: list[str], close_windows: bool = False)
         # Before the exec, which closes the connection: a client that
         # reads no answer says so and fails. Lillecarl/pyterm#608.
         await _answer_the_caller(pymux)
+        # Shielded: a caller that read its answer leaves, and the command
+        # runs in its connection's scope. `deliver` is bounded.
+        with anyio.CancelScope(shield=True):
+            # The sessions go on in the new build, but what the clients had
+            # not read yet would be resent there on connections that end:
+            # the notices and the answer.
+            await pymux.serving.announce_handover()
+            await pymux.serving.deliver()
         step("caller answered")
+        # The last thing before the exec, with no `await` between: a
+        # message the sessions take after it is lost.
+        handed_over, handed = pymux.serving.hand_over(), True
+        _write_private(sessions_of(path), handed_over)
         _exec([*command, *log_arguments(), RESUME, str(path)], carried(pymux))
-    except BaseException:
+    except BaseException as error:
+        # The caller may have been told it worked already: this is where it reads why not.
+        logger.warning("The upgrade stopped, and this build serves on: %r", error, exc_info=error)
         written.abandon()
         path.unlink(missing_ok=True)
+        sessions_of(path).unlink(missing_ok=True)
         pymux.refusing_commands = False
+        if handed:
+            pymux.serving.take_back(handed_over)
         if paused:
             _resume(pymux)
         pymux.wayland.take_back()
@@ -300,6 +328,36 @@ def _exec(argv: list[str], fds: list[int]) -> None:
         raise CommandException("%s: %s" % (argv[0], error.strerror))
 
 
+def sessions_of(snapshot: Path) -> Path:
+    """
+    Where the clients' sessions go beside a snapshot. A file of their
+    own, because they are taken last, after the snapshot is whole.
+    """
+    return snapshot.with_name(snapshot.name + ".sessions")
+
+
+def _write_private(path: Path, data: bytes | None) -> None:
+    "Write `data` to `path`, 0600: unread messages hold screens. None writes nothing."
+    if data is None:
+        return
+    with open(path, "wb", opener=lambda name, flags: os.open(name, flags, 0o600)) as out:
+        out.write(data)
+
+
+def _read_sessions(snapshot: Path) -> bytes | None:
+    "The sessions written beside `snapshot`, checked: none when an older build wrote it."
+    path = sessions_of(snapshot)
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    try:
+        read_handover(data)
+    except ValueError as error:
+        raise SnapshotError("the clients' sessions in %s: %s" % (path, error)) from error
+    return data
+
+
 def _flush_logs() -> None:
     for one in log.LOGGERS:
         for handler in one.handlers:
@@ -325,6 +383,7 @@ def check(path: str, close_windows: bool = False) -> None:
         # In a loop, because a job's `done` is an event.
         pymux = Pymux()
         load(pymux, path)
+        _read_sessions(Path(path))
         if not close_windows:
             _refuse_the_compositors(pymux)
 
@@ -417,11 +476,12 @@ def resume(path: str) -> None:
         # Nothing this server forks from here on may get one.
         for fd in carried(pymux):
             os.set_inheritable(fd, False)
-        pymux.serving.serve_listener()
+        pymux.serving.serve_listener(_read_sessions(Path(path)))
         for pane in strays:
             pane.process.kill()
         await start(pymux)
         Path(path).unlink(missing_ok=True)
+        sessions_of(Path(path)).unlink(missing_ok=True)
         introspect.note_for_a_crash(None)
         logger.info("Resumed %d panes from %s.", len(pymux.panes_by_id), path)
 

@@ -1,12 +1,13 @@
 """
 The wire between a caller and a pymux server.
 
-A pymux server listens on a unix socket. Client and server exchange
-JSON objects, one for each message, and a NUL byte ends each one.
+A pymux server listens on a unix socket, and serves tether sessions on it
+(`dialing.py`). Client and server exchange JSON objects over a channel,
+and a NUL byte ends each one.
 
 Running a command takes one connection. The server answers with the
 output, the errors and the exit code, and then it closes. So every
-call here opens a socket of its own, the same way the command line of
+call here dials a session of its own, the same way the command line of
 pymux does.
 
 `command_packet` is the bytes to send and `Reply` reads what comes back.
@@ -19,10 +20,10 @@ from collections.abc import Mapping, Sequence
 from typing import NamedTuple
 
 import anyio
-import anyio.abc
 
 from .agentic import caller_fields
-from .protocol import END, READ_SIZE, Field, Framer, Packet
+from .dialing import ServerNotRunning, dialing_unix, unix_opener
+from .protocol import END, Field, Framer, Packet
 
 __all__ = [
     "CommandError",
@@ -33,10 +34,6 @@ __all__ = [
     "command_packet",
     "quote",
 ]
-
-
-class ServerNotRunning(OSError):
-    "No pymux server answers on that socket."
 
 
 class CommandError(RuntimeError):
@@ -190,7 +187,7 @@ class Connection:
     """
     One pymux server, addressed by the path of its socket.
 
-    This object holds no socket of its own. Each command opens one,
+    This object holds no session of its own. Each command dials one,
     because the server closes the connection when the command ends.
     """
 
@@ -201,9 +198,9 @@ class Connection:
         return "Connection(%r)" % (self.socket_path,)
 
     async def is_alive(self) -> bool:
-        "True when a server answers on this socket."
+        "True when a server answers on this socket. A connect that says nothing, which a server ignores."
         try:
-            stream = await self._connect()
+            stream = await unix_opener(self.socket_path)()
         except ServerNotRunning:
             return False
         await stream.aclose()
@@ -237,18 +234,12 @@ class Connection:
         """
         text = as_command(command)
         reply = Reply()
-        async with await self._connect() as stream:
+        async with dialing_unix(self.socket_path) as stream:
             await stream.send(command_packet(text, pane_id, caller_fields(environment, cwd)))
             while True:
                 try:
-                    data = await stream.receive(READ_SIZE)
-                except anyio.EndOfStream, anyio.ClosedResourceError, OSError:
+                    data = await stream.receive()
+                except anyio.EndOfStream, anyio.ClosedResourceError, anyio.BrokenResourceError:
                     break
                 reply.feed(data)
         return checked(text, reply.result(), check)
-
-    async def _connect(self) -> anyio.abc.SocketStream:
-        try:
-            return await anyio.connect_unix(self.socket_path)
-        except OSError as error:
-            raise ServerNotRunning("no pymux server on %s" % (self.socket_path,)) from error

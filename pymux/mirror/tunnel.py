@@ -4,7 +4,8 @@ A loopback URL from a mirrored pane, made true on this machine.
 `http://localhost:8000` from a program means the machine the program
 runs on, which is the owner's, or its owner's at a greater depth. So
 this server listens on the same port here, and each connection to it
-goes along the peer links to that machine (`Packet.TUNNEL`). A server
+goes along the peer links to that machine, on a channel labelled
+`TUNNEL_LABEL` that carries the bytes as they are. A server
 that only mirrors the pane passes the tunnel one hop on, so any depth
 works with no code per hop. The port stays the program's unless it is
 taken here, because a redirect URL of a login flow names it. The URL
@@ -14,30 +15,38 @@ the port once more. Lillecarl/pyterm#855.
 
 from __future__ import annotations
 
-import math
 import time
 from contextlib import suppress
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, ClassVar, Final
 
 import anyio
 import anyio.abc
-from libpymux.protocol import Field, Message, Packet
-from libpymux.wire import MSGPACK, PacketReader, encode_json, encode_msgpack
+import msgspec
+from libpymux.dialing import ChannelStream
 from pyte.keep import Keep
 
 from ..commands import CommandException
 from ..core.forwarding import loopback_of, with_port
 from ..ids import PaneId
 from ..log import logger
+from ..pipes.calls import decode, encode
 from .dial import dial_beside
 from .program import RemoteProgram
 
 if TYPE_CHECKING:
-    from ..connection.server import ServerConnection
+    from tether.session import Channel
+
     from ..core.main import Pymux
     from .peer import Peer
 
-__all__ = ["OwnerTunnel", "Tunnels"]
+__all__ = ["TUNNEL_LABEL", "TunnelTo", "Tunnels", "serve_tunnel"]
+
+#: The label of a channel that carries one tunnel: a `TunnelTo`, then
+#: the bytes both ways until either end closes it.
+TUNNEL_LABEL: Final = "pymux.tunnel"
+
+#: How long the end that is asked waits for the `TunnelTo`.
+ASK_SECONDS = 10.0
 
 #: How much one read takes from a TCP connection.
 CHUNK = 65536
@@ -47,43 +56,21 @@ CHUNK = 65536
 _ENDED = (anyio.EndOfStream, anyio.BrokenResourceError, anyio.ClosedResourceError, OSError)
 
 
-class _LinkStream(anyio.abc.ByteStream):
-    "The bytes of a tunnel, over a stream beside a peer link."
+class TunnelTo(msgspec.Struct, frozen=True):
+    "Connect to `host:port` on the machine pane `pane_id` runs on."
 
-    def __init__(self, stream: anyio.abc.ByteStream) -> None:
-        self._stream = stream
-        self._reader = PacketReader()
-        self._ready: list[bytes] = []
+    pane_id: int
+    host: str
+    port: int
 
-    @classmethod
-    async def open(cls, peer: Peer, pane_id: int, host: str, port: int) -> _LinkStream:
-        if peer.stream is None:
-            raise CommandException("the link to %s is down" % (peer.address,))
-        stream = await dial_beside(peer.address, peer.stream)
-        # JSON cannot carry bytes, so the stream turns at once.
-        await stream.send(encode_json({Field.CMD: Packet.WIRE, Field.WIRE: MSGPACK}))
-        await stream.send(
-            encode_msgpack(
-                {Field.CMD: Packet.TUNNEL, Field.PANE_ID: pane_id, Field.DEST_HOST: host, Field.DEST_PORT: port}
-            )
-        )
-        return cls(stream)
 
-    async def receive(self, max_bytes: int = CHUNK) -> bytes:
-        while not self._ready:
-            for packet in self._reader.feed(await self._stream.receive()):
-                if packet.get(Field.CMD) == Packet.TUNNEL_DATA and packet.get(Field.DATA):
-                    self._ready.append(packet[Field.DATA])
-        return self._ready.pop(0)
-
-    async def send(self, item: bytes) -> None:
-        await self._stream.send(encode_msgpack({Field.CMD: Packet.TUNNEL_DATA, Field.DATA: item}))
-
-    async def send_eof(self) -> None:
-        await self._stream.aclose()
-
-    async def aclose(self) -> None:
-        await self._stream.aclose()
+async def _open_toward(peer: Peer, pane_id: int, host: str, port: int) -> anyio.abc.ByteStream:
+    "A tunnel channel to the server `peer` links to."
+    if peer.stream is None:
+        raise CommandException("the link to %s is down" % (peer.address,))
+    stream = await dial_beside(peer.stream, TUNNEL_LABEL)
+    await stream.send(encode(TunnelTo(pane_id, host, port)))
+    return stream
 
 
 async def _carry(near: anyio.abc.ByteStream, far: anyio.abc.ByteStream) -> None:
@@ -107,59 +94,27 @@ async def _toward(pymux: Pymux, pane_id: int, host: str, port: int) -> anyio.abc
         raise CommandException("no pane %%%d" % (pane_id,))
     program = pane.process
     if isinstance(program, RemoteProgram):
-        return await _LinkStream.open(program.peer, program.pane_id, host, port)
+        return await _open_toward(program.peer, program.pane_id, host, port)
     return await anyio.connect_tcp(host, port)
 
 
-class _ConnectionStream(anyio.abc.ByteStream):
-    "The bytes of a tunnel, as the connection that asked for it carries them."
-
-    def __init__(self, connection: ServerConnection) -> None:
-        self._connection = connection
-        self._send, self._receive = anyio.create_memory_object_stream[bytes](math.inf)
-
-    def take(self, data: bytes) -> None:
-        self._send.send_nowait(data)
-
-    async def receive(self, max_bytes: int = CHUNK) -> bytes:
-        return await self._receive.receive()
-
-    async def send(self, item: bytes) -> None:
-        if self._connection.closed:
-            raise anyio.BrokenResourceError
-        await self._connection.write_packet({Field.CMD: Packet.TUNNEL_DATA, Field.DATA: item})
-
-    async def send_eof(self) -> None:
-        await self.aclose()
-
-    async def aclose(self) -> None:
-        self._send.close()
-        self._connection.detach_and_close()
-
-
-class OwnerTunnel:
-    "A tunnel a peer asked this server for, on the connection it asked on."
-
-    def __init__(self, connection: ServerConnection) -> None:
-        self.connection = connection
-        self.near = _ConnectionStream(connection)
-        # The answer turns to msgpack too: it carries bytes.
-        connection.send_packet({Field.CMD: Packet.WIRE, Field.WIRE: MSGPACK})
-        connection.encode = encode_msgpack
-
-    def handle(self, packet: Message) -> None:
-        "The bytes of the peer's end (`Role`)."
-        if packet.get(Field.CMD) == Packet.TUNNEL_DATA and packet.get(Field.DATA):
-            self.near.take(packet[Field.DATA])
-
-    async def run(self, pane_id: int, host: str, port: int) -> None:
-        try:
-            far = await _toward(self.connection.pymux, pane_id, host, port)
-        except (CommandException, OSError) as error:
-            logger.info("A tunnel to %s:%d at pane %%%d could not open: %s", host, port, pane_id, error)
-            await self.near.aclose()
-            return
-        await _carry(self.near, far)
+async def serve_tunnel(pymux: Pymux, channel: Channel) -> None:
+    "Carry a tunnel channel a peer opened to the machine its `TunnelTo` names."
+    near = ChannelStream(channel, channel.session, owns_session=False)
+    try:
+        with anyio.fail_after(ASK_SECONDS):
+            asked = decode(await near.receive(), TunnelTo)
+    except (TimeoutError, msgspec.DecodeError, *_ENDED) as error:
+        logger.info("A tunnel channel said nowhere to go: %r", error)
+        await near.aclose()
+        return
+    try:
+        far = await _toward(pymux, asked.pane_id, asked.host, asked.port)
+    except (CommandException, *_ENDED) as error:
+        logger.info("A tunnel to %s:%d at pane %%%d could not open: %s", asked.host, asked.port, asked.pane_id, error)
+        await near.aclose()
+        return
+    await _carry(near, far)
 
 
 class _Listening:
@@ -199,7 +154,7 @@ class _Listening:
         self.open += 1
         try:
             try:
-                far = await _LinkStream.open(self.peer, self.pane_id, self.host, self.port)
+                far = await _open_toward(self.peer, self.pane_id, self.host, self.port)
             except (CommandException, *_ENDED) as error:
                 logger.info("Could not reach %s:%d at %s: %s", self.host, self.port, self.peer.address, error)
                 await near.aclose()

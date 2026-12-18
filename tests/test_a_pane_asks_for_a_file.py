@@ -10,12 +10,15 @@ import argparse
 import base64
 import shlex
 import sys
+import threading
+from contextlib import suppress
 from pathlib import Path
 
 import anyio
 import pytest
 from fairclock import anyio as fair_anyio
 from libpymux.protocol import Field, Packet
+from libpymux.wire import encode_json
 from prompt_toolkit.application.current import set_app
 from prompt_toolkit.data_structures import Size
 from session import once, over_connection
@@ -36,8 +39,21 @@ from pymux.client.uploads import (
     upload_settings,
 )
 from pymux.commands.receive import wait_for_files
-from pymux.connection.uploads import LIST_SECONDS, Upload, receive_into
+from pymux.connection.uploads import (
+    LIST_SECONDS,
+    UPLOAD_LABEL,
+    WENT,
+    NamesAsked,
+    NamesListed,
+    Upload,
+    done_packet,
+    receive_into,
+    send_files_packet,
+)
 from pymux.core.main import Pymux
+from pymux.pipes.base import BrokenPipeError
+from pymux.pipes.calls import Method, decode, encode
+from pymux.pipes.memory import connect_in_memory
 
 SIZE = Size(rows=24, columns=80)
 
@@ -86,15 +102,39 @@ class AskedClient(TerminalClient):
     def of(self, kind: Packet) -> list[dict]:
         return [packet for packet in self.sent if packet[Field.CMD] == kind]
 
-    def done(self, request: str) -> dict | None:
-        for packet in self.of(Packet.UPLOAD_DONE):
-            if packet[Field.REQUEST] == request:
-                return packet
-        return None
 
-    def uploaded(self, request: str) -> bytes:
-        parts = [packet for packet in self.of(Packet.UPLOAD) if packet[Field.REQUEST] == request]
-        return b"".join(base64.b64decode(packet.get(Field.DATA, "")) for packet in parts)
+class Asked:
+    "The server's end of one request to a client: the connection of its own, and what the client answered on it."
+
+    def __init__(self, client: AskedClient, tasks, paths: list[str], pane: str = "%3") -> None:
+        self.near, far = connect_in_memory()
+        self.packets: list[dict] = []
+        #: Set once the client's `serve` returned.
+        self.served = anyio.Event()
+        self.near.write_nowait(encode_json(send_files_packet(paths, pane)))
+        tasks.start_soon(self._serve, client, far)
+        tasks.start_soon(self._read)
+
+    async def _serve(self, client: AskedClient, far) -> None:
+        await client.sending_files.serve(far)
+        self.served.set()
+
+    async def _read(self) -> None:
+        with suppress(BrokenPipeError):
+            while True:
+                self.packets.append(await self.near.read())
+
+    def of(self, kind: Packet) -> list[dict]:
+        return [packet for packet in self.packets if packet[Field.CMD] == kind]
+
+    def done(self) -> dict | None:
+        return next(iter(self.of(Packet.UPLOAD_DONE)), None)
+
+    def uploaded(self) -> bytes:
+        return b"".join(base64.b64decode(packet.get(Field.DATA, "")) for packet in self.of(Packet.UPLOAD))
+
+    def withdraw(self) -> None:
+        self.near.close()
 
 
 @pytest.fixture
@@ -114,24 +154,19 @@ def config(tmp_path) -> Path:
     return path
 
 
-def ask(client: AskedClient, paths: list[str], request: str) -> None:
-    "The server's `send-files`, as the client reads it."
-    client._process({Field.CMD: Packet.SEND_FILES, Field.REQUEST: request, Field.PATHS: paths, Field.PANE: "%3"})
-
-
-async def until_asked_or_done(client: AskedClient, request: str) -> None:
+async def until_asked_or_done(client: AskedClient, asked: Asked) -> None:
     await once(
-        lambda: client.sending_files.asking is not None or client.done(request) is not None,
+        lambda: client.sending_files.asking is not None or asked.done() is not None,
         10.0,
-        lambda: "the client neither asked nor answered; it sent %r" % (client.sent,),
+        lambda: "the client neither asked nor answered; it sent %r" % (asked.packets,),
     )
 
 
-async def until_done(client: AskedClient, request: str) -> dict:
+async def until_done(asked: Asked) -> dict:
     return await once(
-        lambda: client.done(request),
+        asked.done,
         10.0,
-        lambda: "the client never finished; it sent %r" % (client.sent,),
+        lambda: "the client never finished; it sent %r" % (asked.packets,),
     )
 
 
@@ -144,12 +179,12 @@ async def test_y_sends_once_and_asks_again(home, config):
     client = AskedClient(config)
     async with anyio.create_task_group() as tasks:
         client.tasks = tasks
-        ask(client, ["~/x.pdf"], "one")
-        await until_asked_or_done(client, "one")
+        one = Asked(client, tasks, ["~/x.pdf"])
+        await until_asked_or_done(client, one)
 
         # Asked, and nothing read or sent before the answer.
         assert client.sending_files.asking is not None
-        assert client.of(Packet.UPLOAD) == []
+        assert one.of(Packet.UPLOAD) == []
         drawn = b"".join(client.drawn).decode()
         assert "pane %3" in drawn
         assert "~/x.pdf (10.2 kB)" in drawn
@@ -159,15 +194,15 @@ async def test_y_sends_once_and_asks_again(home, config):
         assert drawn.endswith("\x1b8")
 
         client._take_input("y")
-        done = await until_done(client, "one")
+        done = await until_done(one)
         assert Field.ERROR not in done
-        assert client.uploaded("one") == DATA
+        assert one.uploaded() == DATA
         # The question is gone, and the server draws over where it was.
         assert client.of(Packet.REDRAW)
         assert client.sending_files.asking is None
 
-        ask(client, ["~/x.pdf"], "two")
-        await until_asked_or_done(client, "two")
+        two = Asked(client, tasks, ["~/x.pdf"])
+        await until_asked_or_done(client, two)
         assert client.sending_files.asking is not None
         tasks.cancel_scope.cancel()
 
@@ -177,12 +212,12 @@ async def test_n_sends_nothing(home, config):
     client = AskedClient(config)
     async with anyio.create_task_group() as tasks:
         client.tasks = tasks
-        ask(client, ["~/x.pdf"], "one")
-        await until_asked_or_done(client, "one")
+        one = Asked(client, tasks, ["~/x.pdf"])
+        await until_asked_or_done(client, one)
         client._take_input("n")
-        done = await until_done(client, "one")
+        done = await until_done(one)
         assert done[Field.ERROR] == SAID_NO
-        assert client.of(Packet.UPLOAD) == []
+        assert one.of(Packet.UPLOAD) == []
 
 
 async def test_a_grants_this_server_until_it_ends(home, config):
@@ -191,23 +226,23 @@ async def test_a_grants_this_server_until_it_ends(home, config):
     client = AskedClient(config)
     async with anyio.create_task_group() as tasks:
         client.tasks = tasks
-        ask(client, ["~/x.pdf"], "one")
-        await until_asked_or_done(client, "one")
+        one = Asked(client, tasks, ["~/x.pdf"])
+        await until_asked_or_done(client, one)
         client._take_input("a")
-        await until_done(client, "one")
+        await until_done(one)
 
         # Inside the grant: no question.
         client.clock.now += 5 * 60 - 1
-        ask(client, ["~/x.pdf"], "two")
-        await until_asked_or_done(client, "two")
+        two = Asked(client, tasks, ["~/x.pdf"])
+        await until_asked_or_done(client, two)
         assert client.sending_files.asking is None
-        await until_done(client, "two")
-        assert client.uploaded("two") == DATA
+        await until_done(two)
+        assert two.uploaded() == DATA
 
         # Past it: the question again.
         client.clock.now += 2
-        ask(client, ["~/x.pdf"], "three")
-        await until_asked_or_done(client, "three")
+        three = Asked(client, tasks, ["~/x.pdf"])
+        await until_asked_or_done(client, three)
         assert client.sending_files.asking is not None
         tasks.cancel_scope.cancel()
 
@@ -217,8 +252,8 @@ async def test_no_key_reaches_the_server_while_it_asks(home, config):
     client = AskedClient(config)
     async with anyio.create_task_group() as tasks:
         client.tasks = tasks
-        ask(client, ["~/x.pdf"], "one")
-        await until_asked_or_done(client, "one")
+        one = Asked(client, tasks, ["~/x.pdf"])
+        await until_asked_or_done(client, one)
 
         # Neither a key that is no answer nor fast typing that starts
         # with one answers, or reaches the pane.
@@ -235,7 +270,7 @@ async def test_no_key_reaches_the_server_while_it_asks(home, config):
 
         # The keys reach the server again after the answer.
         client._take_input("\x1b")
-        await until_done(client, "one")
+        await until_done(one)
         client._take_input("x")
         assert client.of(Packet.IN)[-1] == {Field.CMD: Packet.IN, Field.DATA: "x"}
 
@@ -245,10 +280,10 @@ async def test_a_second_request_while_asking_is_refused(home, config):
     client = AskedClient(config)
     async with anyio.create_task_group() as tasks:
         client.tasks = tasks
-        ask(client, ["~/x.pdf"], "one")
-        await until_asked_or_done(client, "one")
-        ask(client, ["~/x.pdf"], "two")
-        done = await until_done(client, "two")
+        one = Asked(client, tasks, ["~/x.pdf"])
+        await until_asked_or_done(client, one)
+        two = Asked(client, tasks, ["~/x.pdf"])
+        done = await until_done(two)
         assert done[Field.ERROR] == BUSY
         tasks.cancel_scope.cancel()
 
@@ -258,8 +293,8 @@ async def test_a_frame_does_not_wipe_the_question(home, config):
     client = AskedClient(config)
     async with anyio.create_task_group() as tasks:
         client.tasks = tasks
-        ask(client, ["~/x.pdf"], "one")
-        await until_asked_or_done(client, "one")
+        one = Asked(client, tasks, ["~/x.pdf"])
+        await until_asked_or_done(client, one)
         client.drawn.clear()
         client._process({Field.CMD: Packet.OUT, Field.DATA: "a frame"})
         assert client.drawn[0] == b"a frame"
@@ -273,58 +308,77 @@ async def test_a_withdrawn_request_takes_its_question_down(home, config):
     client = AskedClient(config)
     async with anyio.create_task_group() as tasks:
         client.tasks = tasks
-        ask(client, ["~/x.pdf"], "one")
-        await until_asked_or_done(client, "one")
-        client._process({Field.CMD: Packet.FILES_WITHDRAWN, Field.REQUEST: "one"})
+        one = Asked(client, tasks, ["~/x.pdf"])
+        await until_asked_or_done(client, one)
+        one.withdraw()
+        with fair_anyio.fail_after(10):
+            await one.served.wait()
         assert client.sending_files.asking is None
         assert client.of(Packet.REDRAW)
         client._take_input("y")
         assert client.of(Packet.IN) == [{Field.CMD: Packet.IN, Field.DATA: "y"}]
-        assert client.of(Packet.UPLOAD) == []
+        assert one.of(Packet.UPLOAD) == []
         tasks.cancel_scope.cancel()
 
 
-def test_a_request_withdrawn_while_looked_at_is_never_asked(home, config):
+async def test_a_request_withdrawn_while_looked_at_is_never_asked(home, config):
     (home / "x.pdf").write_bytes(DATA)
     client = AskedClient(config)
-    looks = []
-    client.sending_files.off_the_loop = lambda work, then: looks.append((work, then))
-    ask(client, ["~/x.pdf"], "one")
-    client._process({Field.CMD: Packet.FILES_WITHDRAWN, Field.REQUEST: "one"})
-    [(work, then)] = looks
-    then(work())
-    assert client.sending_files.asking is None
-    assert client.done("one") is None
+    looking, release = threading.Event(), threading.Event()
+    settings = client.sending_files.settings
+
+    def slow():
+        looking.set()
+        release.wait(10)
+        return settings()
+
+    client.sending_files.settings = slow
+    with fair_anyio.fail_after(10):
+        async with anyio.create_task_group() as tasks:
+            one = Asked(client, tasks, ["~/x.pdf"])
+            await anyio.to_thread.run_sync(looking.wait, 10)
+            one.withdraw()
+            release.set()
+            await one.served.wait()
+            assert client.sending_files.asking is None
+            assert one.done() is None
+            tasks.cancel_scope.cancel()
 
 
 async def test_a_stopped_receive_withdraws_its_request():
-    sent: list[dict] = []
-    async with over_connection(read_packet=sent.append) as session:
+    async with over_connection() as session:
         state, _ = await session.attach("asked", SIZE, forwards=True)
         connection = state.client.connection
-        upload = connection.client.files.ask_for(["x"], "%1")
+        far = connection.pipe_connection._peer
+        assert far is not None
+        files = connection.client.files
         with anyio.move_on_after(0.1):
-            await wait_for_files(connection.client.files, upload, Path("/"), session.pymux)
-        await once(
-            lambda: any(packet["cmd"] == Packet.FILES_WITHDRAWN for packet in sent),
-            10.0,
-            lambda: "the server never withdrew the request; it sent %r" % ([packet["cmd"] for packet in sent],),
-        )
-        assert upload.request not in connection.client.files.uploads
+            await wait_for_files(files, ["x"], "%1", Path("/"), session.pymux)
+        with fair_anyio.fail_after(10):
+            label, pipe = await far.accept_beside()
+            assert label == UPLOAD_LABEL
+            assert (await pipe.read())[Field.CMD] == Packet.SEND_FILES
+            # The server closed it: the request is withdrawn.
+            with pytest.raises(BrokenPipeError):
+                await pipe.read()
+        assert not files.uploads
 
 
-def test_the_keyboard_flags_are_off_while_it_asks(home, config):
+async def test_the_keyboard_flags_are_off_while_it_asks(home, config):
     "A key with the flags on arrives as an escape, which the question passes on."
     (home / "x.pdf").write_bytes(DATA)
     client = AskedClient(config)
     client._kitty_supported = True
     client.set_kitty_flags(31)
-    client.sending_files.decide("one", "%3", upload_settings([], home), inspect(["~/x.pdf"], home))
-    assert client.kitty_flags == 0
-    client._process({Field.CMD: Packet.KITTY_KEYBOARD, Field.DATA: {"flags": 5}})
-    assert client.kitty_flags == 0
-    client.sending_files.answer("n")
-    assert client.kitty_flags == 5
+    async with anyio.create_task_group() as tasks:
+        one = Asked(client, tasks, ["~/x.pdf"])
+        await until_asked_or_done(client, one)
+        assert client.kitty_flags == 0
+        client._process({Field.CMD: Packet.KITTY_KEYBOARD, Field.DATA: {"flags": 5}})
+        assert client.kitty_flags == 0
+        client.sending_files.answer("n")
+        assert client.kitty_flags == 5
+        await until_done(one)
 
 
 @pytest.mark.parametrize(
@@ -345,13 +399,16 @@ def test_the_answer_of_a_key(keys, answer):
     assert answer_of(keys) is answer
 
 
-def test_the_question_shows_nothing_the_terminal_acts_on(home, config):
+async def test_the_question_shows_nothing_the_terminal_acts_on(home, config):
     (home / "x.pdf").write_bytes(DATA)
     client = AskedClient(config)
-    client.sending_files.decide("one", "%3\x1b]0;evil\x07", upload_settings([], home), inspect(["~/x.pdf"], home))
-    assert client.sending_files.asking is not None
-    assert "\x1b" not in client.sending_files.asking.text
-    assert "\x07" not in client.sending_files.asking.text
+    async with anyio.create_task_group() as tasks:
+        one = Asked(client, tasks, ["~/x.pdf"], "%3\x1b]0;evil\x07")
+        await until_asked_or_done(client, one)
+        assert client.sending_files.asking is not None
+        assert "\x1b" not in client.sending_files.asking.text
+        assert "\x07" not in client.sending_files.asking.text
+        tasks.cancel_scope.cancel()
 
 
 @pytest.mark.parametrize(("size", "text"), [(0, "0 B"), (999, "999 B"), (2_100_000, "2.1 MB"), (10_240, "10.2 kB")])
@@ -372,14 +429,14 @@ async def test_a_path_under_upload_paths_passes_without_asking(home, config):
     client = AskedClient(config)
     async with anyio.create_task_group() as tasks:
         client.tasks = tasks
-        ask(client, ["~/shared/x.pdf"], "hit")
-        await until_asked_or_done(client, "hit")
+        hit = Asked(client, tasks, ["~/shared/x.pdf"])
+        await until_asked_or_done(client, hit)
         assert client.sending_files.asking is None
-        await until_done(client, "hit")
-        assert client.uploaded("hit") == DATA
+        await until_done(hit)
+        assert hit.uploaded() == DATA
 
-        ask(client, ["~/elsewhere.pdf"], "miss")
-        await until_asked_or_done(client, "miss")
+        miss = Asked(client, tasks, ["~/elsewhere.pdf"])
+        await until_asked_or_done(client, miss)
         assert client.sending_files.asking is not None
         tasks.cancel_scope.cancel()
 
@@ -434,35 +491,42 @@ async def test_the_client_answers_a_listing_without_asking(home, config):
     (home / "x.pdf").write_bytes(DATA)
     config.write_text("set-client-option upload-paths ~\n")
     client = AskedClient(config)
-    async with anyio.create_task_group() as tasks:
-        client.tasks = tasks
-        client._process({Field.CMD: Packet.LIST_FILES, Field.REQUEST: "one", Field.PATH: "~"})
-        [answered] = await once(
-            lambda: client.of(Packet.FILES_LISTED), 10.0, lambda: "no listing; sent %r" % (client.sent,)
-        )
-        assert answered == {Field.CMD: Packet.FILES_LISTED, Field.REQUEST: "one", Field.PATHS: ["x.pdf"]}
-        assert client.sending_files.asking is None
+    with fair_anyio.fail_after(10):
+        answered = await client.answers()[Method.LIST_FILES](encode(NamesAsked("~")))
+    assert decode(answered, NamesListed).names == ["x.pdf"]
+    assert client.sending_files.asking is None
 
 
 async def test_the_server_waits_for_a_listing_then_gives_up():
     async with over_connection() as session:
         state, _ = await session.attach("listed", SIZE, forwards=True)
         connection = state.client.connection
+        far = connection.pipe_connection._peer
+        assert far is not None
+        asked: list[str] = []
+        given_up = anyio.Event()
 
-        async def answer_soon() -> None:
-            await once(lambda: connection.client.files.listings, 10.0, lambda: "never asked")
-            [request] = connection.client.files.listings
-            connection._process({Field.CMD: Packet.FILES_LISTED, Field.REQUEST: request, Field.PATHS: ["a/", "b"]})
+        async def lists(payload: bytes) -> bytes:
+            asked.append(decode(payload, NamesAsked).path)
+            return encode(NamesListed(["a/", "b"]))
 
-        async with anyio.create_task_group() as tasks:
-            tasks.start_soon(answer_soon)
-            assert await connection.client.files.names_in("~") == ["a/", "b"]
-        assert connection.client.files.listings == {}
+        async def never(payload: bytes) -> bytes:
+            try:
+                await anyio.sleep_forever()
+            finally:
+                given_up.set()
+            return payload
 
-        # Nobody answers this one.
-        with anyio.fail_after(LIST_SECONDS + 5):
+        far.answers = {Method.LIST_FILES: lists}
+        with fair_anyio.fail_after(10):
+            assert await connection.client.files.names_in("~/x") == ["a/", "b"]
+        assert asked == ["~/x"]
+
+        # Nobody answers this one, and the wait that gives up ends the call.
+        far.answers = {Method.LIST_FILES: never}
+        with fair_anyio.fail_after(LIST_SECONDS + 5):
             assert await connection.client.files.names_in("~") == []
-        assert connection.client.files.listings == {}
+            await given_up.wait()
 
 
 def test_upload_paths_takes_several(home):
@@ -505,7 +569,7 @@ def test_a_file_too_large_is_not_read(home, monkeypatch):
     [wanted] = inspect(["~/big"], home)
     assert wanted.refused is not None
     assert "larger than" in wanted.refused
-    [packet] = outcome_packets("one", wanted)
+    [packet] = outcome_packets(wanted)
     assert "larger than" in packet[Field.ERROR]
     assert Field.DATA not in packet
 
@@ -539,9 +603,18 @@ def test_a_directory_or_a_missing_path_is_not_sent(home):
 # The server's half.
 
 
-def parts_of(request: str, path: Path, asked: str) -> list[dict]:
+def parts_of(path: Path, asked: str) -> list[dict]:
     wanted = Wanted(asked, path, path.stat().st_size, (path.stat().st_dev, path.stat().st_ino))
-    return list(outcome_packets(request, wanted))
+    return list(outcome_packets(wanted))
+
+
+def answered(paths: list[str], packets: list[dict]) -> Upload:
+    "A request whose client answered with `packets`, then closed its connection."
+    near, far = connect_in_memory()
+    for packet in packets:
+        far.write_nowait(encode_json(packet))
+    far.close()
+    return Upload(paths, near)
 
 
 async def test_the_server_never_writes_over_a_file(tmp_path):
@@ -551,10 +624,7 @@ async def test_the_server_never_writes_over_a_file(tmp_path):
     directory.mkdir()
     (directory / "report.txt").write_bytes(b"there first")
 
-    upload = Upload(["report.txt"])
-    for packet in parts_of(upload.request, source, "report.txt"):
-        upload.take(packet)
-    upload.take({Field.CMD: Packet.UPLOAD_DONE, Field.REQUEST: upload.request})
+    upload = answered(["report.txt"], [*parts_of(source, "report.txt"), done_packet()])
     said: list[str] = []
     assert await receive_into(upload, directory, said.append) == []
     assert (directory / "report.txt").read_bytes() == b"there first"
@@ -568,18 +638,13 @@ async def test_the_server_bounds_what_arrives(tmp_path, monkeypatch):
     monkeypatch.setattr(files, "MAX_DOWNLOAD_BYTES", 10)
     source = tmp_path / "big"
     source.write_bytes(bytes(11))
-    upload = Upload(["big"])
-    for packet in parts_of(upload.request, source, "big"):
-        upload.take(packet)
-    upload.take({Field.CMD: Packet.UPLOAD_DONE, Field.REQUEST: upload.request})
+    upload = answered(["big"], [*parts_of(source, "big"), done_packet()])
     [why] = await receive_into(upload, tmp_path, lambda _text: None)
     assert "larger than" in why
 
 
 async def test_a_path_never_answered_is_said(tmp_path):
-    upload = Upload(["a", "b"])
-    upload.take({Field.CMD: Packet.UPLOAD, Field.REQUEST: upload.request, Field.PATH: "a", Field.ERROR: "no"})
-    upload.take({Field.CMD: Packet.UPLOAD_DONE, Field.REQUEST: upload.request})
+    upload = answered(["a", "b"], [{Field.CMD: Packet.UPLOAD, Field.PATH: "a", Field.ERROR: "no"}, done_packet()])
     assert await receive_into(upload, tmp_path, lambda _text: None) == ["a: no", "b: the client sent nothing for it"]
 
 
@@ -593,11 +658,15 @@ async def test_a_client_too_old_to_send_a_file_is_refused():
         assert "too old to send a file" in errors
 
 
+async def test_a_connection_that_ends_with_no_done_says_the_client_went(tmp_path):
+    assert await receive_into(answered(["a"], []), tmp_path, lambda _text: None) == ["a: " + WENT]
+
+
 async def test_the_request_ends_when_the_client_goes():
     async with over_connection() as session:
         state, _ = await session.attach("going", SIZE, forwards=True)
         connection = state.client.connection
-        upload = connection.client.files.ask_for(["x"], "%1")
+        upload = await connection.client.files.ask_for(["x"], "%1")
         await session.detach(state)
         with fair_anyio.fail_after(10):
             [why] = await receive_into(upload, Path("/"), lambda _text: None)
@@ -618,19 +687,23 @@ async def test_pymux_receive_gets_a_file_from_the_client(tmp_path, home, config)
 
     pymux = Pymux()
     pymux.serving.listen_on_socket(str(tmp_path / "pymux.sock"))
-    connection_of: list = []
-    client = AskedClient(config, send=lambda packet: connection_of[0]._process(packet))
+    client = AskedClient(config)
 
-    def read_packet(packet: dict) -> None:
-        if packet[Field.CMD] == Packet.SEND_FILES:
-            client._process(packet)
+    async def serve_requests(far) -> None:
+        "The client's end takes each request the server opens beside it."
+        async with anyio.create_task_group() as requests:
+            with suppress(BrokenPipeError):
+                while True:
+                    label, pipe = await far.accept_beside()
+                    assert label == UPLOAD_LABEL
+                    requests.start_soon(client.sending_files.serve, pipe)
 
-    async with over_connection(pymux=pymux, read_packet=read_packet) as session:
+    async with over_connection(pymux=pymux) as session:
         state, _ = await session.attach("remote", SIZE, forwards=True)
         state.client.sends_files = True
-        connection_of.append(state.client.connection)
         async with anyio.create_task_group() as tasks:
             client.tasks = tasks
+            tasks.start_soon(serve_requests, state.client.connection.pipe_connection._peer)
             with set_app(state.app):
                 await pymux.panes.create_window(
                     "/bin/sh -c %s"
@@ -651,14 +724,39 @@ async def test_pymux_receive_gets_a_file_from_the_client(tmp_path, home, config)
             await once(
                 lambda: said.exists() and "Saved" in said.read_text(),
                 20.0,
-                lambda: (
-                    "receive never said it saved; it said %r, and the client sent %r"
-                    % (said.exists() and said.read_text(), [packet[Field.CMD] for packet in client.sent])
-                ),
+                lambda: "receive never said it saved; it said %r" % (said.exists() and said.read_text(),),
             )
             assert target.read_bytes() == DATA * 30
             assert said.read_text() == "Saved %s.\n" % (target,)
             tasks.cancel_scope.cancel()
+
+
+async def test_an_upgrade_takes_the_question_down(monkeypatch, home, config):
+    """
+    Over SSH the request is a channel of the session, which survives an
+    upgrade. The next server knows nothing of the request, so it ends
+    the channel, and the client takes its question down. Lillecarl/pyterm#1135.
+    """
+    from test_the_link_comes_back import ALTERNATE_SCREEN, attached, restart_as_an_exec
+
+    (home / "x.pdf").write_bytes(DATA)
+
+    def setup(client) -> None:
+        client.config_files = [str(config)]
+
+    async with attached(monkeypatch, client_setup=setup) as it:
+        await it.until(lambda: len(it.pymux.connections) == 1, "the first attach")
+        await it.until(lambda: ALTERNATE_SCREEN in it.terminal.said, "the first frame")
+        (old,) = it.pymux.connections
+        await old.client.files.ask_for(["~/x.pdf"], "%1")
+        await it.until(lambda: it.client.sending_files.asking is not None, "the question shows")
+
+        await old.say_restarting(5.0, "pymux is being upgraded.")
+        await restart_as_an_exec(it.pymux, keeping_sessions=True)
+        await it.until(lambda: it.client.sending_files.asking is None, "the question comes down")
+
+        for connection in list(it.pymux.connections):
+            connection.detach_and_close()
 
 
 def test_the_shell_completion_of_receive_asks_the_person():
@@ -678,23 +776,20 @@ async def test_a_shell_in_a_pane_completes_the_persons_paths(tmp_path, home, con
 
     pymux = Pymux()
     pymux.serving.listen_on_socket(str(tmp_path / "pymux.sock"))
-    connection_of: list = []
-    client = AskedClient(config, send=lambda packet: connection_of[0]._process(packet))
+    client = AskedClient(config)
     client.sending_files.grant_until = client.clock.now + 60
-
-    def read_packet(packet: dict) -> None:
-        if packet[Field.CMD] == Packet.LIST_FILES:
-            client._process(packet)
 
     complete = (
         "from pymux.entry_points.completion import _person_paths\n"
         "for prefix in ('~/note', '~/notes/t'):\n"
         "    print([path for path in _person_paths(prefix) if path.startswith(prefix)])\n"
     )
-    async with over_connection(pymux=pymux, read_packet=read_packet) as session:
+    async with over_connection(pymux=pymux) as session:
         state, _ = await session.attach("remote", SIZE, forwards=True)
         state.client.sends_files = True
-        connection_of.append(state.client.connection)
+        far = state.client.connection.pipe_connection._peer
+        assert far is not None
+        far.answers = client.answers()
         async with anyio.create_task_group() as tasks:
             client.tasks = tasks
             with set_app(state.app):

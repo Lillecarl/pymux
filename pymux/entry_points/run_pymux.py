@@ -338,7 +338,8 @@ def run() -> None:
                 newest = None
                 for answered in list_clients():
                     newest = answered.socket_name
-                    answered.socket.close()
+                    if answered.socket is not None:
+                        answered.socket.close()
                     break
                 if newest is None and words_of(command)[:1] != ["new-session"]:
                     print("No pymux instance found.")

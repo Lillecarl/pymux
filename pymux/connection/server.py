@@ -30,7 +30,6 @@ from ..enums import Woke
 from ..graphics.graphics import CELL_SIZE_QUERY
 from ..log import logger
 from ..mirror.link import PeerLink
-from ..mirror.tunnel import OwnerTunnel
 from ..pipes.base import BrokenPipeError
 from .attach import start_gui
 from .packet_table import PacketTable
@@ -70,9 +69,9 @@ _TRANSPORT_PACKETS = frozenset({Packet.WIRE, Packet.PONG})
 
 class Role(Protocol):
     """
-    What a connection is for: an attached client (`ClientRole`), a peer
-    link (`PeerLink`) or a tunnel (`OwnerTunnel`). The first packet that
-    chooses it is `start-gui`, `run-command`, `peer` or `tunnel`, and
+    What a connection is for: an attached client (`ClientRole`) or a peer
+    link (`PeerLink`). The first packet that chooses it is `start-gui`,
+    `run-command` or `peer`, and
     from then on every packet but the transport's own goes to it.
     Lillecarl/pyterm#884, Lillecarl/pyterm#888.
     """
@@ -355,14 +354,6 @@ class ServerConnection:
         self.role = link
         self.spawn(link.run())
 
-    @_PACKETS.handles(Packet.TUNNEL)
-    def _on_tunnel(self, packet: Message) -> None:
-        "A peer asks for a port on the machine a pane runs on."
-        if self.client is None:
-            tunnel = OwnerTunnel(self)
-            self.role = tunnel
-            self.spawn(tunnel.run(packet[Field.PANE_ID], packet[Field.DEST_HOST], packet[Field.DEST_PORT]))
-
     @_PACKETS.handles(Packet.STREAM_IN)
     def _on_stream_in(self, packet: Message) -> None:
         # One input message of a stream, which the stream itself reads:
@@ -434,15 +425,6 @@ class ServerConnection:
                 "Client %s went before the restart notice reached it.",
                 (self.client.client_id if self.client is not None else "") or "?",
             )
-
-    async def _write_urgent(self, data_obj: object) -> None:
-        "Write a packet ahead of every write that waits for the connection: sound."
-        if self.closed:
-            return
-        try:
-            await self.pipe_connection.write(self.encode(data_obj), urgent=True)
-        except BrokenPipeError:
-            self.detach_and_close()
 
     async def write_packet(self, data_obj: object) -> None:
         """

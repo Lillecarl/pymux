@@ -43,9 +43,10 @@ import anyio
 from libpymux.protocol import Field, Message, Packet
 from prompt_toolkit.input.vt100 import raw_mode
 
+from ..connection.uploads import UPLOAD_LABEL
 from ..pipes.base import BrokenPipeError
 from ..pipes.memory import MemoryConnection
-from .terminal import TerminalClient
+from .terminal import TerminalClient, keyboard_readable
 
 if TYPE_CHECKING:
     from prompt_toolkit.output import ColorDepth
@@ -70,6 +71,7 @@ class MemoryClient(TerminalClient):
     def __init__(self, connection: MemoryConnection) -> None:
         super().__init__()
         self.connection = connection
+        connection.answers = self.answers()
         #: Frames the terminal has not taken yet. The server in this
         #: process skips frames while there are any, and draws what
         #: changed once they are gone. Lillecarl/pyterm#587.
@@ -149,6 +151,7 @@ class MemoryClient(TerminalClient):
                 tasks.start_soon(self._read_keyboard, stdin_fd)
                 tasks.start_soon(self._watch_signal)
                 tasks.start_soon(self._watch_size)
+                tasks.start_soon(self._accept_beside)
 
                 try:
                     while True:
@@ -177,6 +180,19 @@ class MemoryClient(TerminalClient):
                     os.set_blocking(stdout_fd, was_blocking)
                     self._leave_the_terminal()
 
+    async def _accept_beside(self) -> None:
+        "Take each connection the server opens beside this one: a request for files (`SendingFiles.serve`)."
+        async with anyio.create_task_group() as tasks:
+            while True:
+                try:
+                    label, pipe = await self.connection.accept_beside()
+                except BrokenPipeError:
+                    return
+                if label == UPLOAD_LABEL and isinstance(pipe, MemoryConnection):
+                    tasks.start_soon(self.sending_files.serve, pipe)
+                else:
+                    pipe.close()
+
     async def _read_keyboard(self, stdin_fd: int) -> None:
         """
         Give the server what the person types, until their input side
@@ -191,7 +207,7 @@ class MemoryClient(TerminalClient):
         """
         while True:
             await self.input_released()
-            await anyio.wait_readable(stdin_fd)
+            await keyboard_readable(stdin_fd)
             if not self._process_stdin():
                 self.connection.close()
                 return

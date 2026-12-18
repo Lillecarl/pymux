@@ -17,7 +17,7 @@ panes it keeps. Lillecarl/pyterm#761.
 from __future__ import annotations
 
 from dataclasses import MISSING, fields
-from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Final, NamedTuple, cast
 
 import anyio
 from prompt_toolkit.data_structures import Size
@@ -59,6 +59,10 @@ if TYPE_CHECKING:
     from .peer import Peer
 
 __all__ = [
+    "SIZES_KEY",
+    "TERMINAL_KEY",
+    "TREE_KEY",
+    "TREE_LABEL",
     "TREE_ROWS",
     "MirrorTree",
     "RemoteSession",
@@ -67,8 +71,26 @@ __all__ = [
     "origin_of",
     "origins_of",
     "read_tree",
+    "status_key",
     "tree_of",
 ]
+
+#: The label of the keyed pipe the owner opens beside the link, which
+#: carries the tree and each pane's program status, and back from the
+#: peer the room each window has there and what its terminals say. Lillecarl/pyterm#1135.
+TREE_LABEL: Final = "pymux-tree"
+#: The key of the tree on it.
+TREE_KEY: Final = "tree"
+#: The key of the peer's window sizes on it.
+SIZES_KEY: Final = "sizes"
+#: The key of what the peer's terminals say on it (`PeerTerminal`).
+TERMINAL_KEY: Final = "terminal"
+
+
+def status_key(pane_id: int) -> str:
+    "The key of one pane's OSC 7501 records on the tree's pipe."
+    return "status/%d" % pane_id
+
 
 #: The tables a tree holds: what a session shows, and nothing a peer
 #: cannot use, such as counters, clients or the server's options.

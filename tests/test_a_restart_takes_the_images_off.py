@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import os
 
+import anyio
 import pytest
 from libpymux.protocol import Field, Packet
 
-from pymux.client.posix import PosixClient
+from pymux.client.posix import NextServer, PosixClient
 from pymux.client.terminal import DELETE_EVERY_IMAGE, TerminalClient
 
 
@@ -24,17 +25,19 @@ class Waiting(PosixClient):
     def __init__(self, socket_name: str) -> None:
         TerminalClient.__init__(self)
         self.socket_name = socket_name
+        self._carriers_at_notice = None
 
 
 @pytest.mark.parametrize("placed", [True, False])
-def test_a_restart_takes_the_images_off_only_where_there_were_some(capfdbinary, tmp_path, placed):
+async def test_a_restart_takes_the_images_off_only_where_there_were_some(capfdbinary, tmp_path, placed):
     client = Waiting(str(tmp_path / "gone.sock"))
     data = "frame\x1b_Ga=p,i=3,q=2\x1b\\" if placed else "frame only"
     client._process({Field.CMD: Packet.OUT, Field.DATA: data})
 
     keys, _ = os.pipe()
     client.restart_wait = 0.05
-    assert not client._wait_for_the_next_server(keys)
+    with anyio.fail_after(5):
+        assert await client._wait_for_the_next_server(keys, None) is NextServer.GONE
 
     written = capfdbinary.readouterr().out
     assert b"pymux is restarting." in written

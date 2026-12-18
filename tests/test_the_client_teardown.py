@@ -19,38 +19,34 @@ from __future__ import annotations
 import contextlib
 import os
 import signal
+import socket
 import sys
 
+import anyio
 import pytest
 
 from pymux.client.memory import MemoryClient
 from pymux.client.posix import PosixClient
-from pymux.client.terminal import TerminalClient
 from pymux.pipes.base import BrokenPipeError as ServerHungUp
 
 
-class FakeSocket:
-    "A socket the loop can reach EOF on, and nothing more."
+def ended_socket() -> socket.socket:
+    "A socket the loop reaches EOF on: its far end is closed."
+    here, there = socket.socketpair()
+    there.close()
+    return here
 
-    def setblocking(self, on):
-        pass
 
-    def sendall(self, data):
-        pass
-
-    def recv(self, amount):
-        return b""
-
-    def fileno(self):
-        return 7
+def crash(*_arguments: object) -> None:
+    "What no connection raises, from inside the loop."
+    raise RuntimeError("the loop's own way out")
 
 
 class Recording(PosixClient):
     "The client, with the terminal reset made countable."
 
     def __init__(self):
-        TerminalClient.__init__(self)
-        self.socket = FakeSocket()
+        PosixClient.__init__(self, "nowhere", ended_socket())
         self.resets = 0
         self.broken_reset = False
 
@@ -67,8 +63,7 @@ class RecordingModes(PosixClient):
     "The client, with a server-pushed mode parked on the stack."
 
     def __init__(self):
-        TerminalClient.__init__(self)
-        self.socket = FakeSocket()
+        PosixClient.__init__(self, "nowhere", ended_socket())
         self.exited = []
 
     def _send_size(self):
@@ -76,17 +71,23 @@ class RecordingModes(PosixClient):
 
 
 @pytest.fixture
-def client(monkeypatch):
+def client(monkeypatch, quiet_keyboard):
     "A client whose loop runs without a terminal, stdout swallowed."
-    import contextlib
-
     monkeypatch.setattr("pymux.client.posix.raw_mode", lambda fd: contextlib.nullcontext())
-    monkeypatch.setattr(sys, "stdin", open(os.devnull, "rb"))
-    monkeypatch.setattr("pymux.client.posix.select", lambda fds, *a: ([7], [], []))
     # Every byte taken, as `os.write` answers: a writer loops until then.
     monkeypatch.setattr(os, "write", lambda fd, data: len(data))
 
     yield Recording()
+
+
+@pytest.fixture
+def quiet_keyboard(monkeypatch):
+    "A keyboard nobody types on. Not /dev/null: epoll refuses it."
+    read_end, write_end = os.pipe()
+    with open(read_end, "rb") as keyboard:
+        monkeypatch.setattr(sys, "stdin", keyboard)
+        yield
+    os.close(write_end)
 
 
 @pytest.fixture
@@ -109,29 +110,24 @@ def test_eof_resets_once(client):
     assert client.resets == 1
 
 
-def test_a_crash_resets_too(client, monkeypatch):
-    def ends_the_loop(*a):
-        raise RuntimeError("the loop's own way out")
+def test_a_crash_resets_too(client):
+    client._start_gui = crash
 
-    monkeypatch.setattr("pymux.client.posix.select", ends_the_loop)
-
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ExceptionGroup) as raised:
         client.attach()
 
+    assert raised.group_contains(RuntimeError, match="own way out")
     assert client.resets == 1
 
 
-def test_a_reset_that_cannot_write_loses_to_the_real_error(client, monkeypatch):
+def test_a_reset_that_cannot_write_loses_to_the_real_error(client):
     client.broken_reset = True
+    client._start_gui = crash
 
-    def ends_the_loop(*a):
-        raise RuntimeError("the loop's own way out")
-
-    monkeypatch.setattr("pymux.client.posix.select", ends_the_loop)
-
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ExceptionGroup) as raised:
         client.attach()
 
+    assert raised.group_contains(RuntimeError, match="own way out")
     assert client.resets == 1
 
 
@@ -155,6 +151,10 @@ class FakeConnection:
 
     async def read(self):
         raise self.error
+
+    async def accept_beside(self):
+        "The server opens nothing beside it."
+        await anyio.sleep_forever()
 
     def write_nowait(self, data):
         pass
@@ -242,8 +242,7 @@ def test_a_resize_is_heard_from_before_start_gui_reports_the_size():
 
     class Starting(PosixClient):
         def __init__(self):
-            TerminalClient.__init__(self)
-            self.socket = FakeSocket()
+            PosixClient.__init__(self, "nowhere", ended_socket())
 
         def _start_gui(self, *_arguments):
             held.append(signal.getsignal(signal.SIGWINCH))
@@ -251,10 +250,11 @@ def test_a_resize_is_heard_from_before_start_gui_reports_the_size():
 
     before = signal.getsignal(signal.SIGWINCH)
     try:
-        with pytest.raises(RuntimeError, match="enough"):
+        with pytest.raises(ExceptionGroup) as raised:
             Starting().attach()
     finally:
         signal.signal(signal.SIGWINCH, before)
+    assert raised.group_contains(RuntimeError, match="enough")
     assert callable(held[0]), held
 
 
@@ -278,8 +278,7 @@ def test_the_terminal_is_asked_in_raw_mode(monkeypatch):
 
     class Starting(PosixClient):
         def __init__(self):
-            TerminalClient.__init__(self)
-            self.socket = FakeSocket()
+            PosixClient.__init__(self, "nowhere", ended_socket())
 
         def _start_gui(self, *_arguments):
             asked_in_raw.append(bool(raw))
@@ -288,8 +287,9 @@ def test_the_terminal_is_asked_in_raw_mode(monkeypatch):
     monkeypatch.setattr("pymux.client.posix.raw_mode", raw_mode)
     before = signal.getsignal(signal.SIGWINCH)
     try:
-        with pytest.raises(RuntimeError, match="enough"):
+        with pytest.raises(ExceptionGroup) as raised:
             Starting().attach()
     finally:
         signal.signal(signal.SIGWINCH, before)
+    assert raised.group_contains(RuntimeError, match="enough")
     assert asked_in_raw == [True]

@@ -15,14 +15,21 @@ process, and nothing else.
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import override
+from collections.abc import Callable, Mapping
+from typing import TYPE_CHECKING, override
 
 import anyio
 from libpymux.protocol import Message
 from libpymux.wire import PacketReader
+from tether.rpc import CallFailed, NoSuchMethod
 
 from .base import BrokenPipeError, PipeConnection
+from .keyed import MemoryKeyed, keyed_in_memory
+
+if TYPE_CHECKING:
+    from tether.rpc import Handler
+
+    from .calls import Method
 
 __all__ = [
     "MemoryConnection",
@@ -59,6 +66,14 @@ class MemoryConnection(PipeConnection):
         self.bytes_in = 0
         #: Set, and let go, when the peer's terminal took all it held.
         self._emptied: anyio.Event | None = None
+        #: The calls this end answers for its peer (`pipes.calls`).
+        self.answers: Mapping[str, Handler] = {}
+        #: The calls this end waits on, which a close ends.
+        self._calling: set[anyio.CancelScope] = set()
+        #: The connections the peer opened beside this one, with their labels.
+        self._beside_send, self._beside = anyio.create_memory_object_stream[tuple[str, MemoryConnection | MemoryKeyed]](
+            max_buffer_size=float("inf")
+        )
 
     def _join(self, peer: MemoryConnection) -> None:
         self._peer = peer
@@ -114,26 +129,80 @@ class MemoryConnection(PipeConnection):
         return self._peer.held_for_terminal() if self._peer is not None else 0
 
     @override
-    async def drained(self) -> None:
+    async def writable(self) -> None:
         while self.outstanding and not self._closed:
             if self._emptied is None:
                 self._emptied = anyio.Event()
             await self._emptied.wait()
 
-    def terminal_took_all(self) -> None:
-        "The client on this end has nothing left for its terminal: wake the peer's `drained`."
-        if self._peer is not None:
-            self._peer._wake_drained()
+    @override
+    async def open_beside(self, label: str) -> MemoryConnection:
+        "A new pair of ends: the peer takes the far one from `accept_beside`."
+        if self._closed or self._peer is None or self._peer._closed:
+            raise BrokenPipeError
+        near, far = connect_in_memory()
+        self._hand_beside(label, far)
+        return near
 
-    def _wake_drained(self) -> None:
+    @override
+    async def open_keyed_beside(self, label: str) -> MemoryKeyed:
+        "A new keyed pipe: the peer takes the far end from `accept_beside`."
+        if self._closed or self._peer is None or self._peer._closed:
+            raise BrokenPipeError
+        near, far = keyed_in_memory()
+        self._hand_beside(label, far)
+        return near
+
+    def _hand_beside(self, label: str, far: MemoryConnection | MemoryKeyed) -> None:
+        if self._peer is None:
+            raise BrokenPipeError
+        try:
+            self._peer._beside_send.send_nowait((label, far))
+        except anyio.BrokenResourceError, anyio.ClosedResourceError:
+            raise BrokenPipeError from None
+
+    async def accept_beside(self) -> tuple[str, MemoryConnection | MemoryKeyed]:
+        "The next connection the peer opened beside this one, and its label. BrokenPipeError once either end closed."
+        try:
+            return await self._beside.receive()
+        except anyio.EndOfStream, anyio.ClosedResourceError:
+            raise BrokenPipeError from None
+
+    @override
+    async def call(self, method: Method, payload: bytes) -> bytes:
+        """
+        The peer's handler, run in this task, as `tether.rpc` runs it
+        there: what it raises fails the call with `CallFailed`.
+        """
+        if self._closed or self._peer is None or self._peer._closed:
+            raise BrokenPipeError
+        handler = self._peer.answers.get(method)
+        if handler is None:
+            raise NoSuchMethod(method, "no handler for %r" % (method,))
+        with anyio.CancelScope() as calling:
+            self._calling.add(calling)
+            self._peer._calling.add(calling)
+            try:
+                return await handler(payload)
+            except Exception as error:
+                raise CallFailed(method, repr(error)) from error
+            finally:
+                self._calling.discard(calling)
+                self._peer._calling.discard(calling)
+        raise BrokenPipeError
+
+    def terminal_took_all(self) -> None:
+        "The client on this end has nothing left for its terminal: wake the peer's `writable`."
+        if self._peer is not None:
+            self._peer._wake_writable()
+
+    def _wake_writable(self) -> None:
         if self._emptied is not None:
             self._emptied.set()
             self._emptied = None
 
     @override
-    async def write(
-        self, frame: bytes, compress_after: bool = False, urgent: bool = False, for_time: bool = False
-    ) -> None:
+    async def write(self, frame: bytes, compress_after: bool = False, for_time: bool = False) -> None:
         """
         Give the next encoded packet to the peer. Nothing here crosses a
         network, so nothing is compressed (`can_compress`).
@@ -154,11 +223,15 @@ class MemoryConnection(PipeConnection):
         if self._closed:
             return
         self._closed = True
+        for calling in list(self._calling):
+            calling.cancel()
         self._send.close()
-        self._wake_drained()
+        self._beside_send.close()
+        self._wake_writable()
         if self._peer is not None:
             self._peer._send.close()
-            self._peer._wake_drained()
+            self._peer._beside_send.close()
+            self._peer._wake_writable()
 
 
 def connect_in_memory() -> tuple[MemoryConnection, MemoryConnection]:

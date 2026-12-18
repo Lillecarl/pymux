@@ -28,6 +28,7 @@ import pytest
 from fairclock import Deadline
 from libpymux.protocol import Field, Packet
 from test_ssh_client import create_key
+from tether.session import Settings
 
 from pymux.client import reconnect as reconnect_module
 from pymux.client import relink
@@ -654,9 +655,9 @@ async def test_a_dropped_link_shows_a_notice_and_comes_back(monkeypatch):
         # "anything at all" would not say a frame arrived.
         await it.until(lambda: ALTERNATE_SCREEN in it.terminal.said, "the first frame")
 
+        (old,) = it.pymux.connections
         it.drop_the_link()
 
-        await it.until(lambda: not it.pymux.connections, "the server to let the old client go")
         await it.until(lambda: "lost the server" in it.terminal.said, "the disconnected screen")
         assert "any key to try now" in it.terminal.said
 
@@ -664,12 +665,27 @@ async def test_a_dropped_link_shows_a_notice_and_comes_back(monkeypatch):
         # countdown.
         it.terminal.type("\r")
 
-        await it.until(lambda: len(it.pymux.connections) == 1, "the second attach")
+        # The new link replaces the old session, so the server lets the
+        # old client go then, not after its linger. Lillecarl/pyterm#1135.
+        await it.until(lambda: len(it.pymux.connections) == 1 and old not in it.pymux.connections, "the second attach")
 
         # And the server lets it go, the way a detach does.
         for connection in list(it.pymux.connections):
             connection.detach_and_close()
         await it.wait_for_attach(10)
+
+
+async def test_a_detach_over_ssh_unlinks_the_shared_memory_the_terminal_never_read(monkeypatch):
+    "The probe of each connection is an object in /dev/shm, which outlives the client unless it unlinks it."
+    async with attached(monkeypatch) as it:
+        await it.until(lambda: ALTERNATE_SCREEN in it.terminal.said, "the first frame")
+        carrier = it.client._shm
+        assert carrier is not None and carrier._made, "the client made its probe"
+        made = list(carrier._made)
+        for connection in list(it.pymux.connections):
+            connection.detach_and_close()
+        await it.wait_for_attach(10)
+    assert not [name for name in made if Path("/dev/shm", name).exists()]
 
 
 async def test_a_machine_that_slept_comes_back_without_waiting(monkeypatch):
@@ -693,14 +709,15 @@ async def test_a_machine_that_slept_comes_back_without_waiting(monkeypatch):
         # An hour of sleep, from inside the process. Every later read
         # keeps the same offset, which is a machine that woke up and
         # whose clocks agree again.
+        (old,) = it.pymux.connections
         real = it.client.relink.clocks
         it.client.relink.clocks = lambda: (real()[0] + 3600.0, real()[1])
 
-        await it.until(lambda: not it.pymux.connections, "the server to let the old client go")
         await it.until(lambda: "lost the server" in it.terminal.said, "the disconnected screen")
 
         it.terminal.type("\r")
-        await it.until(lambda: len(it.pymux.connections) == 1, "the second attach")
+        # The new link replaces the old session. Lillecarl/pyterm#1135.
+        await it.until(lambda: len(it.pymux.connections) == 1 and old not in it.pymux.connections, "the second attach")
 
         for connection in list(it.pymux.connections):
             connection.detach_and_close()
@@ -708,8 +725,16 @@ async def test_a_machine_that_slept_comes_back_without_waiting(monkeypatch):
 
 
 async def test_q_leaves_the_disconnected_screen(monkeypatch):
-    "A person who is done with it does not wait for the countdown either."
-    async with attached(monkeypatch) as it:
+    """
+    A person who is done with it does not wait for the countdown either.
+    The server keeps the seat for the session's linger, which a client
+    names, in case the link comes back. Lillecarl/pyterm#1135.
+    """
+
+    def linger_briefly(client: SshClient) -> None:
+        client.settings = Settings(linger=0.5)
+
+    async with attached(monkeypatch, client_setup=linger_briefly) as it:
         await it.until(lambda: len(it.pymux.connections) == 1, "the attach")
         it.drop_the_link()
         await it.until(lambda: "lost the server" in it.terminal.said, "the disconnected screen")
@@ -717,7 +742,10 @@ async def test_q_leaves_the_disconnected_screen(monkeypatch):
         it.terminal.type("q")
         await it.wait_for_attach(10)
 
-        assert not it.pymux.connections
+        deadline = Deadline(10.0)
+        while it.pymux.connections and not deadline.passed():
+            await anyio.sleep(0.05)
+        assert not it.pymux.connections, "the server kept the client past its linger"
 
 
 async def test_the_screen_says_it_is_trying_while_the_attempt_runs(monkeypatch):
@@ -759,9 +787,43 @@ async def test_a_failure_that_does_not_come_back_is_told_as_itself(monkeypatch, 
     assert "cannot reach the server on 127.0.0.1: Permission denied" in capsys.readouterr().err
 
 
+async def restart_as_an_exec(pymux: Pymux, keeping_sessions: bool) -> None:
+    """
+    What the exec of a restart does to the sessions here, once the
+    clients read what they were told: the sessions end, and the next
+    server serves on what an upgrade handed over, or nothing.
+    """
+    await pymux.serving.deliver()
+    handed_over = pymux.serving.hand_over()
+    pymux.serving.take_back(handed_over if keeping_sessions else None)
+
+
+async def test_a_server_that_upgrades_is_reached_again_on_the_same_session(monkeypatch):
+    """
+    The next server serves the session on and ends the connection: the
+    client attaches again beside it, over the same SSH connection.
+    Lillecarl/pyterm#1135.
+    """
+    async with attached(monkeypatch) as it:
+        await it.until(lambda: len(it.pymux.connections) == 1, "the first attach")
+        await it.until(lambda: ALTERNATE_SCREEN in it.terminal.said, "the first frame")
+        (old,) = it.pymux.connections
+        session = it.client._last_session
+
+        await old.say_restarting(5.0, "pymux is being upgraded.")
+        await restart_as_an_exec(it.pymux, keeping_sessions=True)
+
+        await it.until(lambda: len(it.pymux.connections) == 1 and old not in it.pymux.connections, "the attach again")
+        assert it.client._last_session == session, "the client dialed a new session"
+
+        for connection in list(it.pymux.connections):
+            connection.detach_and_close()
+        await it.wait_for_attach(10)
+
+
 async def test_a_server_that_restarts_is_reached_again(monkeypatch):
     """
-    An upgrade says `restarting` and then the old server's channel ends
+    A restart says `restarting` and then the old server's channel ends
     cleanly. That is not a detach: the next server takes the socket
     over, and the client goes back to it. Lillecarl/pyterm#411.
     """
@@ -772,6 +834,7 @@ async def test_a_server_that_restarts_is_reached_again(monkeypatch):
         for connection in list(it.pymux.connections):
             await connection.say_restarting(5.0, "pymux is being upgraded.")
             connection.close_connection()
+        await restart_as_an_exec(it.pymux, keeping_sessions=False)
 
         await it.until(lambda: "pymux is being upgraded." in it.terminal.said, "the restarting screen")
         it.terminal.type("\r")
@@ -815,6 +878,7 @@ async def test_a_restarting_server_s_refusals_are_waited_out(monkeypatch):
             await connection.say_restarting(5.0, "pymux is being upgraded.")
             dropped.append(connection.closed)
             connection.close_connection()
+        await restart_as_an_exec(it.pymux, keeping_sessions=False)
 
         # What the client left with says which way the notice was lost:
         # an EXIT from the server, or nothing. Lillecarl/pyterm#768.

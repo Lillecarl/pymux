@@ -59,7 +59,7 @@ async def test_a_person_at_a_peer_answers_the_owners_request(two_servers, monkey
 
     assert request.outcome is Outcome.AUTHORIZED
     assert helper.answers == [RIGHT]
-    # `polkit-done` takes the box down at the peer.
+    # The owner removes the request's key, and the box comes down at the peer.
     await until(lambda: not peer.polkit.remote)
 
 

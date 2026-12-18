@@ -10,21 +10,26 @@ pymux. A message goes one hop: a server never passes one on.
 
 from __future__ import annotations
 
-import secrets
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, Any
 
 import anyio
-from libpymux.protocol import Capability, Field, Message, Packet
-from pyte.keep import Keep
+import msgspec
+from libpymux.protocol import Capability
+from tether.rpc import CallFailed
 
 from ..log import logger
+from ..pipes.base import BrokenPipeError
+from ..pipes.calls import Method, decode, encode
 
 if TYPE_CHECKING:
-    from ..core.main import Pymux
+    from tether.rpc import Handler
 
-__all__ = ["PeerMessage", "PeerUnanswered", "PluginAsks", "plugin_answer", "reachable"]
+    from ..core.main import Pymux
+    from ..pipes.calls import Calling
+
+__all__ = ["PeerMessage", "PeerUnanswered", "ask_plugin", "plugin_answer", "plugin_answerer", "reachable"]
 
 
 class PeerUnanswered(LookupError):
@@ -44,76 +49,72 @@ class PeerMessage:
     data: object
 
 
-class PluginAsks:
-    "The `plugin-ask` requests one end of a link sent and waits on, by id."
+class PluginAsked(msgspec.Struct, frozen=True):
+    plugin: str
+    # JSON as the asking plugin sent it: pymux gives it no shape.
+    data: Any
 
-    KEEP: ClassVar[dict[str, Keep]] = {
-        # A plugin that waits hears that the link went.
-        "_send": Keep.REBUILT,
-        "_waiting": Keep.DROPPED,
-    }
 
-    def __init__(self, send: Callable[[Message], None]) -> None:
-        self._send = send
-        self._waiting: dict[str, tuple[anyio.Event, list[Message]]] = {}
+class PluginAnswered(msgspec.Struct, frozen=True):
+    # JSON as the far plugin answered: pymux gives it no shape.
+    data: Any = None
+    error: str | None = None
 
-    async def ask(self, plugin: str, data: object, timeout: float) -> object:
-        "What the far plugin `plugin` answers to `data`. Raises `PeerUnanswered` saying why there is no answer."
-        request = secrets.token_hex(8)
-        done = anyio.Event()
-        answer: list[Message] = []
-        self._waiting[request] = (done, answer)
+
+async def ask_plugin(far: Calling, plugin: str, data: object, timeout: float) -> object:
+    "What the far plugin `plugin` answers to `data`. Raises `PeerUnanswered` saying why there is no answer."
+    with anyio.move_on_after(timeout):
         try:
-            self._send({Field.CMD: Packet.PLUGIN_ASK, Field.REQUEST: request, Field.NAME: plugin, Field.DATA: data})
-            with anyio.move_on_after(timeout):
-                await done.wait()
-        finally:
-            self._waiting.pop(request, None)
-        if not answer:
-            raise PeerUnanswered("no answer in %g seconds" % (timeout,))
-        if answer[0].get(Field.ERROR) is not None:
-            raise PeerUnanswered(str(answer[0][Field.ERROR]))
-        return answer[0].get(Field.DATA)
-
-    def answered(self, packet: Message) -> None:
-        waiting = self._waiting.get(str(packet.get(Field.REQUEST)))
-        if waiting is not None:
-            done, answer = waiting
-            answer.append(packet)
-            done.set()
-
-    def gone(self) -> None:
-        "The link went: nothing waits for it any more."
-        for done, answer in self._waiting.values():
-            answer.append({Field.ERROR: "the link went before it answered"})
-            done.set()
+            answer = decode(await far.call(Method.PLUGIN, encode(PluginAsked(plugin, data))), PluginAnswered)
+        except BrokenPipeError:
+            raise PeerUnanswered("the link went before it answered") from None
+        except CallFailed as failed:
+            raise PeerUnanswered(failed.message) from None
+        if answer.error is not None:
+            raise PeerUnanswered(answer.error)
+        return answer.data
+    raise PeerUnanswered("no answer in %g seconds" % (timeout,))
 
 
-async def plugin_answer(pymux: Pymux, packet: Message, peer: str, dialled: bool) -> Message:
-    "The `plugin-answer` to a `plugin-ask` from `peer`: the plugin's answer, or why there is none."
-    reply: Message = {Field.CMD: Packet.PLUGIN_ANSWER, Field.REQUEST: packet.get(Field.REQUEST)}
-    name = str(packet.get(Field.NAME) or "")
+def plugin_answerer(pymux: Pymux, peer: Callable[[], str | None], dialled: bool) -> Handler:
+    "Answers a far plugin's message. `peer` names the server that asked, or None when no link asks."
+
+    async def answer(payload: bytes) -> bytes:
+        asked = decode(payload, PluginAsked)
+        name = peer()
+        if name is None:
+            return encode(PluginAnswered(error="no peer link asks on this session"))
+        return encode(await plugin_answer(pymux, asked, name, dialled))
+
+    return answer
+
+
+async def plugin_answer(pymux: Pymux, asked: PluginAsked, peer: str, dialled: bool) -> PluginAnswered:
+    "The answer to a plugin message from `peer`: the plugin's answer, or why there is none."
     try:
-        reply[Field.DATA] = await pymux.plugins.peer_message(name, PeerMessage(peer, dialled, packet.get(Field.DATA)))
+        return PluginAnswered(await pymux.plugins.peer_message(asked.plugin, PeerMessage(peer, dialled, asked.data)))
     except PeerUnanswered as why:
-        reply[Field.ERROR] = str(why)
+        return PluginAnswered(error=str(why))
     except Exception as error:
         # The message may carry a secret, so the log names only the failure.
-        logger.warning("pymux: the plugin %s failed a message from %s: %s", name, peer, type(error).__name__)
-        reply[Field.ERROR] = "the plugin %s failed: %s: %s" % (name, type(error).__name__, error)
-    return reply
+        logger.warning("pymux: the plugin %s failed a message from %s: %s", asked.plugin, peer, type(error).__name__)
+        return PluginAnswered(error="the plugin %s failed: %s: %s" % (asked.plugin, type(error).__name__, error))
 
 
-def reachable(pymux: Pymux) -> list[tuple[str, PluginAsks]]:
+def reachable(pymux: Pymux) -> list[tuple[str, Calling]]:
     """
     Each linked server a plugin message reaches, by name: first each
     server that dialled in, by its host, the one a person used last
     first; then each address this server dialled.
     """
     links = sorted(pymux.peer_links(), key=lambda link: link.last_used, reverse=True)
-    found = [(link.host, link.plugin_asks) for link in links if link.host and link.can(Capability.PLUGIN_MESSAGES)]
+    found: list[tuple[str, Calling]] = [
+        (link.host, link.connection.pipe_connection)
+        for link in links
+        if link.host and link.can(Capability.PLUGIN_MESSAGES)
+    ]
     found += [
-        (peer.address, peer.plugin_asks)
+        (peer.address, peer.caller)
         for peer in pymux.peers.by_address.values()
         if peer.connected and peer.accepted and peer.can(Capability.PLUGIN_MESSAGES)
     ]

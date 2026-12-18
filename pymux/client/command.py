@@ -8,14 +8,15 @@ none of them draws, so none of them imports what draws.
 
 from __future__ import annotations
 
-import contextlib
 import json
 import socket
 import sys
 from typing import override
 
+import anyio
 from libpymux.agentic import caller_fields
-from libpymux.protocol import READ_SIZE, Field, Framer, Message, Packet
+from libpymux.dialing import dialing_unix
+from libpymux.protocol import Field, Framer, Packet
 from libpymux.wire import encode_json
 
 from .base import Client
@@ -30,13 +31,14 @@ NO_ANSWER_IN = "pymux: %s gave no answer in %g seconds.\n"
 
 
 class CommandClient(Client):
-    "One command to the server on a unix socket, and its answer."
+    "One command to the server on a unix socket, over a tether session, and its answer."
 
     def __init__(self, socket_name: str) -> None:
         self.socket_name = socket_name
+        # Here, before any loop: a caller reads the `OSError` of a socket
+        # nobody listens on as "no server".
         self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.socket.connect(socket_name)
-        self.socket.setblocking(True)
 
     @override
     def run_command(self, command: str, pane_id: str | None = None, timeout: float | None = None) -> int:
@@ -52,59 +54,58 @@ class CommandClient(Client):
             the path. `None`, the default, waits the way the attach
             always has.
         """
-        self.send_packet(
-            {
-                Field.CMD: Packet.RUN_COMMAND,
-                Field.DATA: command,
-                Field.PANE_ID: pane_id,
-                # Who and from where. The server cannot read the
-                # caller's context itself, so the client sends the
-                # whole environment -- resolved to one id under
-                # `PYMUX_AGENTIC_ID` beside it -- and the directory it
-                # stands in. `libpymux/agentic.py` holds the names.
-                **caller_fields(),
-            }
-        )
-        if timeout is not None:
-            # After the send, which asked for blocking again: the read
-            # is the side that needs the patience.
-            self.socket.settimeout(timeout)
+        return anyio.run(self._run_command, command, pane_id, timeout)
 
+    async def _run_command(self, command: str, pane_id: str | None, timeout: float | None) -> int:
         exit_code = None
+        timed_out = False
         framer = Framer()
-
-        while True:
-            try:
-                data = self.socket.recv(READ_SIZE)
-            except TimeoutError:
-                # Not NO_ANSWER: the server may be alive and slow, and a
-                # close is a different fault. Lillecarl/pyterm#1002.
-                sys.stderr.write(NO_ANSWER_IN % (self.socket_name, timeout))
-                return 1
-            except OSError:
-                break
-
-            if not data:
-                break  # Connection closed.
-
-            for packet_data in framer.feed(data):
-                packet = json.loads(packet_data.decode("utf-8"))
-
-                if packet[Field.CMD] == Packet.OUT:
-                    sys.stdout.write(packet[Field.DATA])
-                    sys.stdout.flush()
-                elif packet[Field.CMD] == Packet.ERR:
-                    sys.stderr.write(packet[Field.DATA])
-                    sys.stderr.flush()
-                elif packet[Field.CMD] == Packet.EXIT:
-                    exit_code = packet[Field.CODE]
-
+        try:
+            async with dialing_unix(self.socket_name, self.socket) as stream:
+                await stream.send(
+                    encode_json(
+                        {
+                            Field.CMD: Packet.RUN_COMMAND,
+                            Field.DATA: command,
+                            Field.PANE_ID: pane_id,
+                            # Who and from where. The server cannot read the
+                            # caller's context itself, so the client sends the
+                            # whole environment -- resolved to one id under
+                            # `PYMUX_AGENTIC_ID` beside it -- and the directory it
+                            # stands in. `libpymux/agentic.py` holds the names.
+                            **caller_fields(),
+                        }
+                    )
+                )
+                with anyio.move_on_after(timeout) as waited:
+                    # The exit code is the last word, so the read ends with it:
+                    # after `upgrade-server` the old server execs before it
+                    # closes, and the next build ends the connection only once
+                    # it serves. Lillecarl/pyterm#1135.
+                    while exit_code is None:
+                        try:
+                            data = await stream.receive()
+                        except anyio.EndOfStream:
+                            break
+                        for packet_data in framer.feed(data):
+                            packet = json.loads(packet_data.decode("utf-8"))
+                            if packet[Field.CMD] == Packet.OUT:
+                                sys.stdout.write(packet[Field.DATA])
+                                sys.stdout.flush()
+                            elif packet[Field.CMD] == Packet.ERR:
+                                sys.stderr.write(packet[Field.DATA])
+                                sys.stderr.flush()
+                            elif packet[Field.CMD] == Packet.EXIT:
+                                exit_code = packet[Field.CODE]
+                timed_out = waited.cancelled_caught
+        except anyio.BrokenResourceError:
+            pass
+        if timed_out:
+            # Not NO_ANSWER: the server may be alive and slow, and a
+            # close is a different fault. Lillecarl/pyterm#1002.
+            sys.stderr.write(NO_ANSWER_IN % (self.socket_name, timeout))
+            return 1
         if exit_code is None:
             sys.stderr.write(NO_ANSWER % (self.socket_name,))
             return 1
         return exit_code
-
-    def send_packet(self, data: Message) -> None:
-        "Send to the server, and say nothing when it has gone: the read says that."
-        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
-            self.socket.sendall(encode_json(data))

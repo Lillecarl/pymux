@@ -2,8 +2,8 @@
 The client's half of sound: play what the panes play, and lend the
 microphone while a program on the server records. Lillecarl/pyterm#659.
 
-It rides the connection the client attached on: the server writes sound
-in an urgent lane there (`pymux/audio.py` says why), measures the round
+Sound rides a lossy channel the server opens beside the client's
+connection (`pymux/audio.py` says why). The server measures the round
 trip, and tells this side how much its speaker holds.
 
 The sound card is behind `Devices`, so a test can stand in for it. On

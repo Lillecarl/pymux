@@ -92,8 +92,12 @@ class ShmCarrier:
     frame. `close` unlinks what kitty never got to, as at exit.
     """
 
+    _carriers = itertools.count()
+
     def __init__(self) -> None:
-        self._prefix = "pmx%x-" % os.getpid()
+        # A carrier of its own in the name: a client makes one each run, and
+        # one still open in the same process would hold the next one's names.
+        self._prefix = "pmx%x-%x-" % (os.getpid(), next(ShmCarrier._carriers))
         self._counter = itertools.count()
         self._made: list[str] = []
 

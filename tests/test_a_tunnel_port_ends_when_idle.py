@@ -20,7 +20,7 @@ DEADLINE = 10.0
 async def test_a_port_ends_after_its_idle_time_and_not_while_used(monkeypatch):
     far_end = anyio.Event()
 
-    async def opened(cls, peer, pane_id, host, port):
+    async def opened(peer, pane_id, host, port):
         send, receive = anyio.create_memory_object_stream[bytes]()
         return StapledObjectStream(send, receive)
 
@@ -28,7 +28,7 @@ async def test_a_port_ends_after_its_idle_time_and_not_while_used(monkeypatch):
         await far_end.wait()
         await near.aclose()
 
-    monkeypatch.setattr(tunnel._LinkStream, "open", classmethod(opened))
+    monkeypatch.setattr(tunnel, "_open_toward", opened)
     monkeypatch.setattr(tunnel, "_carry", carry)
 
     listening = tunnel._Listening(None, 1, "127.0.0.1", 1)

@@ -28,7 +28,6 @@ from .client_io import ClientInput, FrameOutput
 from .clipboard_reads import ClipboardReader
 from .extra_cursors import ExtraCursorsSent
 from .files import Files
-from .log_asks import LogAsks
 from .pacing import FramePacing
 from .packet_table import PacketTable
 from .replies import TerminalReplies
@@ -75,7 +74,6 @@ class ClientRole:
         "pacing": Keep.REBUILT,
         "clipboard": Keep.REBUILT,
         "files": Keep.REBUILT,
-        "log_asks": Keep.REBUILT,
         "hostname": Keep.REBUILT,
         "ttyname": Keep.REBUILT,
         "pid": Keep.REBUILT,
@@ -202,8 +200,6 @@ class ClientRole:
         #: requests that wait for its answer. Lillecarl/pyterm#745.
         self.sends_files = False
         self.files = Files(self)
-        #: The `show-log` requests that wait for this client. Lillecarl/pyterm#936.
-        self.log_asks = LogAsks(self.connection.send_packet)
         #: Whether this client answers kitty's file transfer as the
         #: terminal. Lillecarl/pyterm#914.
         self.answers_transfers = False
@@ -396,9 +392,10 @@ class ClientRole:
         logger.debug("Drawing 1 of the clients: it asked for a full repaint")
         app.invalidate()
 
-    @_PACKETS.handles(Packet.SOUND, Packet.ECHO, Packet.MICROPHONE, Packet.BEHIND)
+    @_PACKETS.handles(Packet.MICROPHONE, Packet.BEHIND)
     def _on_sound(self, packet: Message) -> None:
-        # Sound from a client that plays it. Lillecarl/pyterm#659.
+        # What a client that plays sound says of it. The sound and the
+        # echoes come on the lossy channel (`AudioLink`). Lillecarl/pyterm#659.
         if self.audio is not None:
             self.audio.heard(packet)
 
@@ -435,18 +432,6 @@ class ClientRole:
     @_PACKETS.handles(Packet.FILE_SAVED)
     def _on_file_saved(self, packet: Message) -> None:
         self.files.saved(packet)
-
-    @_PACKETS.handles(Packet.UPLOAD, Packet.UPLOAD_DONE)
-    def _on_upload(self, packet: Message) -> None:
-        self.files.took_part(packet)
-
-    @_PACKETS.handles(Packet.FILES_LISTED)
-    def _on_files_listed(self, packet: Message) -> None:
-        self.files.listed(packet)
-
-    @_PACKETS.handles(Packet.LOG)
-    def _on_log(self, packet: Message) -> None:
-        self.log_asks.answered(packet)
 
     @_PACKETS.handles(Packet.KITTY_TRANSFER)
     def _on_kitty_transfer(self, packet: Message) -> None:
@@ -511,9 +496,8 @@ class ClientRole:
 
     async def carry_audio(self) -> None:
         """
-        Carry this client's sound, until the connection goes. Only in
-        msgpack, which carries bytes. `AudioLink` says why on this
-        connection and not one of its own. Lillecarl/pyterm#659.
+        Carry this client's sound, until the connection goes. A route
+        with no lossy channel carries none. Lillecarl/pyterm#659.
         """
         link = AudioLink(self)
         self.audio = link
@@ -600,5 +584,4 @@ class ClientRole:
         "What waits on this client lets go, after its connection closed."
         self.pacing.frames_shown.set()
         self.files.client_went()
-        self.log_asks.gone()
         self.pipeinput.close()

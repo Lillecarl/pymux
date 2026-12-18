@@ -386,7 +386,7 @@ async def run_session(
             while True:
                 try:
                     data = await stream.receive()
-                except anyio.EndOfStream, anyio.ClosedResourceError:
+                except anyio.EndOfStream, anyio.ClosedResourceError, anyio.BrokenResourceError:
                     break
                 buffer += data
                 ended = False

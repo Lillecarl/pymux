@@ -359,7 +359,7 @@ async def _serve_a_session(socket_path: str, connection: ServerConnection, query
     a `size` message moves it after. Lillecarl/pyterm#483. `options` is
     the client options the page kept, as JSON. Lillecarl/pyterm#959.
     """
-    import anyio
+    from libpymux.dialing import ServerNotRunning, dialing_unix
 
     from pymux.web.session import LARGEST, client_options_of, run_session
 
@@ -371,29 +371,25 @@ async def _serve_a_session(socket_path: str, connection: ServerConnection, query
         return max(1, min(LARGEST, value))
 
     logger.info("A viewer opened the session.")
-    try:
-        stream = await anyio.connect_unix(socket_path)
-    except OSError as refused:
-        await connection.close(1008, str(refused)[:120])
-        return
 
     async def to_viewer(frame: dict[str, Any]) -> None:
         await connection.send(json.dumps(frame))
 
     try:
-        await run_session(
-            stream,
-            to_viewer,
-            connection,
-            cells("rows", 24),
-            cells("columns", 80),
-            read_only=not writable,
-            client_options=client_options_of(_one_of(query, "options") or ""),
-        )
+        async with dialing_unix(socket_path) as stream:
+            await run_session(
+                stream,
+                to_viewer,
+                connection,
+                cells("rows", 24),
+                cells("columns", 80),
+                read_only=not writable,
+                client_options=client_options_of(_one_of(query, "options") or ""),
+            )
+    except ServerNotRunning as refused:
+        await connection.close(1008, str(refused)[:120])
     except Exception as ended:
         logger.info("A viewer of the session ended: %s", ended)
-    finally:
-        await stream.aclose()
 
 
 def _one_of(query: str, name: str) -> str | None:

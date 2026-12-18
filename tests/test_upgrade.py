@@ -11,17 +11,28 @@ Lillecarl/pyterm#410, Lillecarl/pyterm#738.
 from __future__ import annotations
 
 import glob
+import json
 import os
 import shlex
+import signal
 import stat
 import subprocess
 import sys
 import time
 
+import anyio
 import pytest
 from fairclock import Deadline, pids_naming
+from fairclock import anyio as fair_anyio
+from libpymux.dialing import LOCAL_LINGER, ChannelStream, dialing_unix
+from libpymux.protocol import Field, Framer, Packet
 from libpymux.sockets import socket_directory
+from libpymux.wire import encode_json
 from test_jobs_over_the_socket import CLI_TIMEOUT, _wait_for_server, cli
+from test_ssh_client import create_ssh_server
+from tether.session import Settings
+
+from pymux.mirror.dial import dial, dial_beside
 
 #: What the counted pane prints: one numbered line every 20 ms, past the
 #: upgrade, then it touches a file and waits.
@@ -156,6 +167,17 @@ def _log_of(sock) -> str:
     "What the server logged, for a failure to show."
     path = sock.parent / LOG
     return path.read_text() if path.exists() else "(no log)"
+
+
+def _stacks_of(sock) -> str:
+    "The stacks of a server that hangs: SIGUSR1 has it write them beside its log."
+    pid = _server_pid(sock)
+    stacks = sock.parent / ("stacks-%d.log" % pid)
+    os.kill(pid, signal.SIGUSR1)
+    deadline = _deadline(sock)
+    while not (stacks.exists() and stacks.stat().st_size) and not deadline.passed():
+        time.sleep(0.1)
+    return stacks.read_text() if stacks.exists() else "(no stacks)"
 
 
 def _server_pid(sock) -> int:
@@ -398,7 +420,9 @@ def test_a_build_that_crashes_after_the_exec_leaves_a_report(server, tmp_path):
     while not _gone(old):
         assert not deadline.passed(), "the crashed server still runs after %s" % deadline
         time.sleep(0.1)
-    (kept,) = _leftovers(old)
+    # The clients' sessions stay beside it: what the crash cost them.
+    kept, sessions = sorted(_leftovers(old))
+    assert sessions == kept + ".sessions"
     try:
         (report,) = reports
         text = report.read_text()
@@ -414,6 +438,7 @@ def test_a_build_that_crashes_after_the_exec_leaves_a_report(server, tmp_path):
         assert str(report) in (tmp_path / LOG).read_text()
     finally:
         os.unlink(kept)
+        os.unlink(sessions)
 
 
 #: A job that counts, then waits for the file `GO` past the upgrade: the
@@ -526,3 +551,152 @@ def test_a_build_that_ends_without_a_word_is_refused(server):
     assert _what_survives(server) == before
     _shell_answers(server)
     assert _leftovers(_server_pid(server)) == []
+
+
+async def _run_on(stream: ChannelStream, command: str) -> str:
+    "Run `command` on a connection, and say what it printed."
+    await stream.send(encode_json({Field.CMD: Packet.RUN_COMMAND, Field.DATA: command, Field.PANE_ID: None}))
+    framer, printed = Framer(), []
+    while True:
+        try:
+            data = await stream.receive()
+        except anyio.EndOfStream:
+            return "".join(printed)
+        for packet in map(json.loads, framer.feed(data)):
+            if packet[Field.CMD] == Packet.OUT:
+                printed.append(packet[Field.DATA])
+
+
+async def test_an_upgrade_keeps_the_session_a_client_holds(server):
+    """
+    The new build serves the session on, and ends the connection the old
+    one held: the client opens the next on the same session, with no new
+    socket. Lillecarl/pyterm#1135.
+    """
+    with fair_anyio.fail_after(CLI_TIMEOUT, pids_naming(str(server.parent))):
+        async with dialing_unix(str(server)) as held:
+            said = await anyio.to_thread.run_sync(
+                cli, server, "upgrade-server", shlex.join([sys.executable, "-m", "pymux"])
+            )
+            assert said.returncode == 0, said.stderr.decode()
+            with pytest.raises(anyio.EndOfStream):
+                await held.receive()
+            assert held.session.failure is None
+            carriers = held.session.carriers
+            assert carriers > 1, "the session never reached the new build"
+            assert "kept" in await _run_on(await held.beside(), "display-message -p kept")
+            assert held.session.carriers == carriers
+    assert "Serving " in _log_of(server)
+    assert _leftovers(_server_pid(server)) == []
+
+
+#: A new build that takes `%(seconds)s` seconds to start serving after the exec.
+SLOW_TO_RESUME = """#!/bin/sh
+case " $* " in *" resume-server "*) sleep %(seconds)s ;; esac
+exec %(python)s -m pymux "$@"
+"""
+
+
+@pytest.mark.parametrize("seconds", [2.0, LOCAL_LINGER + 3.0, Settings().hello_timeout + 3.0])
+async def test_a_held_session_outlasts_a_slow_new_build(server, tmp_path, seconds):
+    """
+    The old carrier ends at the exec, which a client reads as the time to
+    draw its notice. The session waits out a new build slower than the
+    dialer's linger, and slower than a redial's wait for the Hello: the
+    server announced the handover. Lillecarl/pyterm#1135, Lillecarl/pyterm#1140.
+    """
+    command = _new_build(tmp_path, SLOW_TO_RESUME, seconds=seconds)
+    with fair_anyio.fail_after(CLI_TIMEOUT + seconds, pids_naming(str(server.parent))):
+        async with dialing_unix(str(server)) as held:
+            session = held.session
+            await session.wait_for_carrier()
+            first = session.carriers
+            said = await anyio.to_thread.run_sync(cli, server, "upgrade-server", shlex.join(command))
+            assert said.returncode == 0, said.stderr.decode()
+            await session.wait_for_carrier_end(first)
+            ended = anyio.current_time()
+            await session.wait_for_carrier(first + 1)
+            # Load only stretches the gap: the old carrier ended while the new build slept.
+            assert anyio.current_time() - ended >= seconds - 0.5, "the old carrier outlived the exec"
+            with pytest.raises(anyio.EndOfStream):
+                await held.receive()
+            assert "kept" in await _run_on(await held.beside(), "display-message -p kept")
+
+
+def test_a_link_goes_on_on_the_session_across_a_real_upgrade(server, tmp_path):
+    "A peer daemon linked to the server goes on on its session after the exec. Lillecarl/pyterm#1135."
+    peer = tmp_path / "peer.sock"
+    peer_log = tmp_path / "peer.log"
+    started = cli(peer, "--log", peer_log, "new-session", "-d", "-x", "80", "-y", "24", "sleep 60")
+    assert started.returncode == 0, started.stderr.decode()
+    _wait_for_server(peer)
+    try:
+        _answer(peer, "connect", str(server))
+        deadline = _deadline(server)
+        while _answer(peer, "display-message", "-p", "#{link_bytes_down}").strip() in ("", "0"):
+            assert not deadline.passed(), "the peer never linked in %s" % deadline
+            time.sleep(0.1)
+
+        said = cli(server, "upgrade-server", shlex.join([sys.executable, "-m", "pymux"]))
+        assert said.returncode == 0, said.stderr.decode()
+        while "goes on, on the session the server kept" not in peer_log.read_text():
+            if deadline.passed():
+                pytest.fail(
+                    "the link did not go on in %s:\n%s\n%s\n%s"
+                    % (deadline, peer_log.read_text(), _server_side(server), _stacks_of(server))
+                )
+            time.sleep(0.1)
+        assert "A client connects again on its session" in _log_of(server)
+    finally:
+        cli(peer, "kill-server")
+
+
+async def test_a_session_over_ssh_outlasts_a_real_upgrade(server, tmp_path):
+    "Each carrier is a channel of one SSH connection; the next one reaches the new build. Lillecarl/pyterm#1135."
+    ssh_server, port, key = await create_ssh_server(tmp_path, str(server))
+    try:
+        with fair_anyio.fail_after(CLI_TIMEOUT, pids_naming(str(server.parent))):
+            async with anyio.create_task_group() as tasks:
+                address = "ssh://127.0.0.1:%d%s" % (port, server)
+                link = await dial(address, None, tasks, known_hosts=None, client_keys=[key], username="anybody")
+                session = link.stream.session
+                await session.wait_for_carrier()
+                first = session.carriers
+                said = await anyio.to_thread.run_sync(
+                    cli, server, "upgrade-server", shlex.join([sys.executable, "-m", "pymux"])
+                )
+                assert said.returncode == 0, said.stderr.decode()
+                await session.wait_for_carrier_end(first)
+                assert await link.next_connection(first, anyio.current_time() + CLI_TIMEOUT)
+                assert "kept" in await _run_on(await dial_beside(link), "display-message -p kept")
+                await link.aclose()
+    finally:
+        ssh_server.close()
+
+
+#: A new build that passes its check, then is gone when the server execs it.
+GONE_AFTER_THE_CHECK = """#!/bin/sh
+%(python)s -m pymux "$@"
+said=$?
+rm -f "$0"
+exit $said
+"""
+
+
+async def test_an_exec_that_fails_serves_the_sessions_again(server, tmp_path):
+    "The sessions were handed over for the exec: the old build takes them back. Lillecarl/pyterm#1135."
+    old = _server_pid(server)
+    with fair_anyio.fail_after(CLI_TIMEOUT, pids_naming(str(server.parent))):
+        async with dialing_unix(str(server)) as held:
+            said = await anyio.to_thread.run_sync(
+                cli, server, "upgrade-server", shlex.join(_new_build(tmp_path, GONE_AFTER_THE_CHECK))
+            )
+            assert said.returncode == 0, said.stderr.decode()
+            with pytest.raises(anyio.EndOfStream):
+                await held.receive()
+            assert held.session.failure is None
+            assert "kept" in await _run_on(await held.beside(), "display-message -p kept")
+    assert "failed after the caller was told it worked" in _log_of(server)
+    assert _server_pid(server) == old
+    assert _leftovers(old) == []
+    _shell_answers(server)

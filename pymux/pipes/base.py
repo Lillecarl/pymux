@@ -1,66 +1,19 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections import deque
-from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING
 
-import anyio
 from libpymux.protocol import Message
+
+if TYPE_CHECKING:
+    from .calls import Method
+    from .keyed import KeyedPipe
+    from .lossy import LossyPipe
 
 __all__ = [
     "BrokenPipeError",
     "PipeConnection",
-    "Turns",
 ]
-
-
-class Turns:
-    """
-    Whose turn it is to write, one writer at a time, in the order they
-    came: but an urgent writer goes ahead of every writer that waits.
-
-    `anyio.Lock` is first come, first served, so a packet of sound waited
-    behind every part of a window pane's frame that was queued before it.
-    Here it waits only for the part already going out. Lillecarl/pyterm#659.
-    """
-
-    def __init__(self) -> None:
-        self._held = False
-        self._urgent: deque[anyio.Event] = deque()
-        self._waiting: deque[anyio.Event] = deque()
-
-    @asynccontextmanager
-    async def turn(self, urgent: bool = False):
-        await self._acquire(urgent)
-        try:
-            yield
-        finally:
-            self._release()
-
-    async def _acquire(self, urgent: bool) -> None:
-        if not self._held:
-            self._held = True
-            return
-        mine = anyio.Event()
-        queue = self._urgent if urgent else self._waiting
-        queue.append(mine)
-        try:
-            await mine.wait()
-        except BaseException:
-            if mine in queue:
-                queue.remove(mine)
-            elif mine.is_set():
-                # The turn came, and its writer is gone: pass it on.
-                self._release()
-            raise
-
-    def _release(self) -> None:
-        queue = self._urgent or self._waiting
-        if queue:
-            # Handed over, still held.
-            queue.popleft().set()
-        else:
-            self._held = False
 
 
 class PipeConnection(ABC):
@@ -89,16 +42,13 @@ class PipeConnection(ABC):
     can_compress = False
 
     @abstractmethod
-    async def write(
-        self, frame: bytes, compress_after: bool = False, urgent: bool = False, for_time: bool = False
-    ) -> None:
+    async def write(self, frame: bytes, compress_after: bool = False, for_time: bool = False) -> None:
         """
         Write one encoded packet, its framing included
         (`libpymux.wire.encode_json` or `encode_msgpack`). With
         `compress_after`, every write after this one goes into one zstd
-        stream, in the order the writes go out. An `urgent` write goes
-        ahead of every write that waits for its turn: sound. A `for_time`
-        write counts in `bytes_out_for_time` too.
+        stream, in the order the writes go out. A `for_time` write
+        counts in `bytes_out_for_time` too.
 
         This can raise BrokenPipeError.
         """
@@ -124,8 +74,28 @@ class PipeConnection(ABC):
     #: Lillecarl/pyterm#587.
     holds_frames_while_behind = False
 
-    async def drained(self) -> None:
+    async def writable(self) -> None:
         "Wait until `outstanding` is zero."
+
+    async def open_beside(self, label: str) -> PipeConnection:
+        """
+        Another connection to the same peer, ordered on its own, so what
+        it carries waits for nothing on this one. BrokenPipeError when
+        this route has none, or the connection is gone.
+        """
+        raise BrokenPipeError
+
+    async def open_keyed_beside(self, label: str) -> KeyedPipe:
+        "A keyed pipe to the same peer (`pipes.keyed`). BrokenPipeError as `open_beside`."
+        raise BrokenPipeError
+
+    async def open_lossy_beside(self, label: str, outbox: int) -> LossyPipe:
+        "A lossy pipe to the same peer that holds `outbox` bytes (`pipes.lossy`). BrokenPipeError as `open_beside`."
+        raise BrokenPipeError
+
+    async def call(self, method: Method, payload: bytes) -> bytes:
+        "The peer's answer to a call (`pipes.calls`). BrokenPipeError as `open_beside`."
+        raise BrokenPipeError
 
 
 class BrokenPipeError(Exception):

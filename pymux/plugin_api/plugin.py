@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any
 from libpymux import CommandResult, Server
 
 from ..log import logger
-from ..mirror.plugin_messages import PeerMessage, PeerUnanswered, reachable
+from ..mirror.plugin_messages import PeerMessage, PeerUnanswered, ask_plugin, reachable
 from ..wayland.window_pane import WindowScreen
 
 if TYPE_CHECKING:
@@ -139,7 +139,7 @@ class Host:
         no such link, no such plugin there, the plugin raised, the link
         went, or the time ran out. Lillecarl/pyterm#988.
         """
-        found = [asks for name, asks in reachable(self.pymux) if name == peer]
+        found = [far for name, far in reachable(self.pymux) if name == peer]
         if not found:
             linked = self.peers()
             raise PeerUnanswered(
@@ -149,7 +149,7 @@ class Host:
         if len(found) > 1:
             raise PeerUnanswered("%d linked servers answer to %s" % (len(found), peer))
         try:
-            return await found[0].ask(self.name, data, timeout)
+            return await ask_plugin(found[0], self.name, data, timeout)
         except PeerUnanswered as why:
             raise PeerUnanswered("%s: %s" % (peer, why)) from None
 

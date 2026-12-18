@@ -427,8 +427,21 @@ def test_the_options_are_there():
     assert pymux.options.audio_server == AudioServerMode.OFF
 
 
+class _Sent:
+    "The client's connection: what must arrive goes on it."
+
+    def __init__(self) -> None:
+        self.packets: list = []
+
+    def send_packet(self, packet) -> None:
+        self.packets.append(packet)
+
+
 class _Connection2:
     client_id = "c"
+
+    def __init__(self) -> None:
+        self.connection = _Sent()
 
 
 def test_an_auto_frame_rises_on_trouble_and_not_on_its_own_gap():

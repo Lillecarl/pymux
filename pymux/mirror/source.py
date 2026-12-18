@@ -2,11 +2,13 @@
 One pane, lent to one peer: the owner's side of a mirror.
 
 The peer is sent the pane's page as frames (`pyte.grid`): the rows
-that changed since the frame before, and the cursor. **One frame is in
-flight at a time.** The link builds it when its writer reaches it, so
-it holds the page as it is then, and a change while it waits needs no
-second frame. A peer that cannot keep up gets fewer frames of newer
-pages, never a queue of old ones. Lillecarl/pyterm#761.
+that changed since the frame before, and the cursor. **Each mirror has
+a connection of its own**, beside the link (`PANE_LABEL`), so a busy
+pane holds up no other pane and no tree. **A frame is built once the
+last one is on its way**, so it holds the page as it is then, and a
+change while it waits needs no second frame. A peer that cannot keep
+up gets fewer frames of newer pages, never a queue of old ones.
+Lillecarl/pyterm#761, Lillecarl/pyterm#1135.
 
 While the person at the peer is in copy mode, the frames show copy mode
 instead, which runs here (`MirrorCopy`).
@@ -14,22 +16,31 @@ instead, which runs here (`MirrorCopy`).
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
+import anyio
 from libpymux.protocol import Capability, Field, Message, Packet
 from pyte.grid import GridWriter
 
 from ..log import logger
+from ..pipes.base import BrokenPipeError
 from .copying import MirrorCopy, Place
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from ptterm.control import TerminalControl
 
     from pymux.core.pane import Pane
 
+    from ..pipes.base import PipeConnection
     from .link import PeerLink
 
-__all__ = ["MirrorSource"]
+__all__ = ["PANE_LABEL", "MirrorSource"]
+
+#: The label of the connection that carries one mirror's frames, which
+#: the owner opens beside the link and the peer accepts.
+PANE_LABEL: Final = "pymux-pane"
 
 
 class MirrorSource:
@@ -42,8 +53,11 @@ class MirrorSource:
         self.writer = GridWriter(by_hash=link.can(Capability.IMAGES_BY_HASH))
         #: The peer said nobody there watches this pane.
         self.paused = False
-        #: A frame waits in the link's queue.
-        self.queued = False
+        #: Set when the page may have changed since the last frame.
+        self.wanted = anyio.Event()
+        #: This mirror's own connection, once open (`run`).
+        self.pipe: PipeConnection | None = None
+        self._stopped = False
         #: A terminal window with the focus shows the mirror (`Focus.sync_panes`).
         self.focused = False
         #: The copy mode the person at the peer is in, which the frames show.
@@ -62,10 +76,15 @@ class MirrorSource:
 
     def start(self) -> None:
         self.control.followers.append(self)
+        self.link.connection.spawn(self.run())
         self.queue()
 
     def stop(self) -> None:
         self.paused = True
+        self._stopped = True
+        self.wanted.set()
+        if self.pipe is not None:
+            self.pipe.close()
         if self in self.control.followers:
             self.control.followers.remove(self)
         if self.copying is not None:
@@ -103,21 +122,47 @@ class MirrorSource:
             self.queue()
 
     def queue(self) -> None:
-        "Queue a frame unless one waits."
-        if self.paused or self.queued:
-            return
-        self.queued = True
+        "Ask for a frame, which `run` builds once the connection took the last one."
+        if not self.paused:
+            self.wanted.set()
+
+    async def run(self) -> None:
+        "Open this mirror's connection, and send a frame each time one is wanted, until the mirror stops."
         try:
-            self.link.queue_frame(self)
+            self.pipe = pipe = await self.link.connection.pipe_connection.open_beside(PANE_LABEL)
+        except BrokenPipeError:
+            return
+        try:
+            encode = await self.link.turn(pipe)
+            while not self._stopped:
+                await self.wanted.wait()
+                if self._stopped:
+                    break
+                await pipe.writable()
+                self.wanted = anyio.Event()
+                encoded = self._encoded(encode)
+                if encoded is not None:
+                    self.link.traffic.sent(Packet.MIRROR_FRAME, len(encoded))
+                    await pipe.write(encoded)
+        except BrokenPipeError:
+            pass
+        finally:
+            pipe.close()
+            self.pipe = None
+            self.link.mirrors_sent += pipe.bytes_out
+
+    def _encoded(self, encode: Callable[[Message], bytes]) -> bytes | None:
+        try:
+            packet = self.frame()
+            return None if packet is None else encode(packet)
         except Exception:
-            # A follower runs inside the pane's own read: a peer's
-            # trouble may not stop the pane.
+            # One pane whose page cannot be sent ends its own mirror, not the link.
             logger.exception("Sending pane %s to a peer failed.", self.pane.pane_id)
             self.link.lost(self)
+            return None
 
     def frame(self) -> Message | None:
         "The packet of the next frame, as the page stands now, or `None` when nothing changed."
-        self.queued = False
         if self.paused:
             return None
         screen = self.control.screen

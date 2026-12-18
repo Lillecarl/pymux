@@ -114,7 +114,7 @@ class Capability(StrEnum):
     #: A pane's OSC 7501 records cross whole, as `mirror-program-status`,
     #: whenever they change. Lillecarl/pyterm#930.
     PROGRAM_STATUS = "program-status"
-    #: Either side answers `report-log`, and `peer` names the peer's host
+    #: Either side answers the log call (`pymux.pipes.calls`), and `peer` names the peer's host
     #: under `server`. Lillecarl/pyterm#936.
     LOGS = "logs"
     #: A peer sends the owner the files of a client recording made on
@@ -135,12 +135,11 @@ class Capability(StrEnum):
     #: socket has no connection to forward through. Lillecarl/pyterm#976.
     FORWARDS = "forwards"
     #: A plugin asks the plugin of the same name at the other end of the
-    #: link, as `plugin-ask`, and the answer comes back as
-    #: `plugin-answer`. Lillecarl/pyterm#988.
+    #: link, as a call (`pymux.pipes.calls`). Lillecarl/pyterm#988.
     PLUGIN_MESSAGES = "plugin-messages"
-    #: The owner asks a peer for its person's clipboard (`clipboard-ask`),
-    #: when a program in a pane pastes through the compositor, and the
-    #: peer answers with the text or nothing (`clipboard-answer`).
+    #: The owner asks a peer for its person's clipboard, as a call
+    #: (`pymux.pipes.calls`), when a program in a pane pastes through the
+    #: compositor; the peer answers with the text or nothing.
     #: Lillecarl/pyterm#992.
     CLIPBOARD_READS = "clipboard-reads"
     #: The owner asks a peer for a browser a program on the owner drives
@@ -150,10 +149,10 @@ class Capability(StrEnum):
     #: `browser-ended`. Only over SSH, as `FORWARDS`. Lillecarl/pyterm#1068.
     BROWSERS = "browsers"
     #: The owner shows a polkit request to a peer's person: `polkit-ask`
-    #: with the whole request, again whenever it changes, and
-    #: `polkit-done` when it ends. The peer sends back what its person
-    #: did (`polkit-answer`), and says whether anybody there may answer
-    #: (`polkit-answerers`). Lillecarl/pyterm#1094.
+    #: with the whole request on the tree's keyed pipe, again whenever it
+    #: changes, and the key removed when it ends. The peer sends back what
+    #: its person did (`polkit-answer`), and puts whether anybody there
+    #: may answer (`polkit-answerers`). Lillecarl/pyterm#1094.
     POLKIT = "polkit"
 
 
@@ -279,18 +278,18 @@ class Packet(StrEnum):
     # "I saved the file of `file`", or why not, under `message`.
     # Lillecarl/pyterm#745.
     FILE_SAVED = "file-saved"
-    # One part of a file that `send-files` asked for, in the fields of
-    # `file` plus `request` and the `path` it answers; or, with `error`
-    # and no `data`, why that path is not sent.
+    # On a request's own connection (`pymux.upload`), after `send-files`:
+    # one part of a file it asked for, in the fields of `file` plus the
+    # `path` it answers; or, with `error` and no `data`, why that path
+    # is not sent.
     UPLOAD = "upload"
-    # "Nothing more comes for `request`", with `error` when the person
-    # refused all of it.
+    # The last packet on a request's connection: "nothing more comes",
+    # with `error` when the person refused all of it. A connection that
+    # ends with none means the client went.
     UPLOAD_DONE = "upload-done"
     # "Draw my terminal again from nothing": the client drew over the
     # frame, for a question of its own.
     REDRAW = "redraw"
-    # The names `list-files` asked for, under `paths`.
-    FILES_LISTED = "files-listed"
 
     # The server tells.
     OUT = "out"
@@ -348,17 +347,15 @@ class Packet(StrEnum):
     # `transfer` the parts share, and `last` on the final part. Base64,
     # because a JSON connection carries no bytes. Lillecarl/pyterm#745.
     FILE = "file"
-    # "Send these files from the person's machine": `pymux receive` in
-    # the pane `pane` asked, under the id `request`, for `paths`. The
-    # client asks the person first. Lillecarl/pyterm#745.
+    # The first packet on a connection the server opens beside the
+    # client's, labelled `pymux.upload`, one for each request: "send
+    # these files from the person's machine". `pymux receive` in the
+    # pane `pane` asked for `paths`; an owner asking a peer names the
+    # mirrored pane as `pane_id` instead. The client asks the person
+    # first. The server closes the connection when nobody waits any
+    # more, and the client takes its question down. Lillecarl/pyterm#745,
+    # Lillecarl/pyterm#949.
     SEND_FILES = "send-files"
-    # "Nobody waits for `request` any more": the `pymux receive` that
-    # asked was stopped. The client takes its question down.
-    FILES_WITHDRAWN = "files-withdrawn"
-    # "Which names are in the directory `path`?", under the id
-    # `request`, to complete `pymux receive`. The client answers only
-    # inside a grant or `upload-paths`.
-    LIST_FILES = "list-files"
     # Either side: one command of kitty's file transfer, OSC 5113, as it
     # stands after `5113;`, under `data`. The server sends what the
     # program in the pane `pane` said, and the client answers as the
@@ -460,13 +457,6 @@ class Packet(StrEnum):
     # `[[window_id, rows, columns], ...]`. The owner counts each in
     # `window-size` as it counts a client, and lays the window out.
     PEER_SIZES = "peer-sizes"
-    # On a stream of its own beside the link, in msgpack: "connect to
-    # `dest_host:dest_port` on the machine pane `pane_id` runs on". A
-    # server that only mirrors the pane asks its own owner the same.
-    # Then `tunnel-data` both ways, the bytes under `data`, until either
-    # end closes the stream. Lillecarl/pyterm#855.
-    TUNNEL = "tunnel"
-    TUNNEL_DATA = "tunnel-data"
     # This server tells.
     # Every session with its windows, splits and panes, under `rows` as
     # the live tables name them, each row as `{column: value}` so two
@@ -522,12 +512,6 @@ class Packet(StrEnum):
     # Either side: "every packet I write after this one is in `wire`".
     # `wire.py` holds the format. Lillecarl/pyterm#635.
     WIRE = "wire"
-    # Either side, on an attached client's connection and on a peer link:
-    # "send the last `lines` lines of your machine's pymux log", under
-    # the id `request`. The answer is `log`, with the text under `data`,
-    # or `error`. Lillecarl/pyterm#936.
-    REPORT_LOG = "report-log"
-    LOG = "log"
     # Peer to owner: a piece of one file of a client recording made on
     # one of the owner's sessions, under `name` and `data` (base64),
     # at byte `offset`, with `last` on the final piece of that file.
@@ -539,34 +523,14 @@ class Packet(StrEnum):
     # the key goes to as `mirror-clipboard-image`. Lillecarl/pyterm#958.
     CLIPBOARD_IMAGE = "clipboard-image"
     MIRROR_CLIPBOARD_IMAGE = "mirror-clipboard-image"
-    # Owner to peer: `send-files` and `list-files` for a person who
-    # attaches through the peer, with the owner's `request` and
-    # `pane_id`; and `files-withdrawn` when `pymux receive` stops
-    # waiting. Peer to owner: each `upload` and `upload-done` of the
-    # peer's client, whole under `data`, and the names it listed.
-    # Lillecarl/pyterm#949.
-    MIRROR_SEND_FILES = "mirror-send-files"
-    MIRROR_FILES_WITHDRAWN = "mirror-files-withdrawn"
-    MIRROR_LIST_FILES = "mirror-list-files"
-    PEER_UPLOAD = "peer-upload"
-    PEER_FILES_LISTED = "peer-files-listed"
-    # Either side of a peer link: one plugin's message for the plugin of
-    # the same `name` at the other end, under `request` and `data`. The
-    # answer is `plugin-answer`, with `data` or `error`. pymux never reads
-    # `data`. Lillecarl/pyterm#988.
-    PLUGIN_ASK = "plugin-ask"
-    PLUGIN_ANSWER = "plugin-answer"
-    # Owner to peer: read your person's selection `data` (OSC 52's letter)
-    # under `request`. The answer is `clipboard-answer`, with the text as
-    # `data`, or no `data`. Lillecarl/pyterm#992.
-    CLIPBOARD_ASK = "clipboard-ask"
-    CLIPBOARD_ANSWER = "clipboard-answer"
-    # Owner to peer: a polkit request under `request`, whole, each time
-    # it changes; `polkit-done` when it ends. Peer to owner: what the
-    # person did, `reply` with the answer as `data`; and `polkit-answerers`,
-    # whether anybody there may answer, as `data`. Lillecarl/pyterm#1094.
+    # Owner to peer, on the tree's keyed pipe under `polkit/<request>`: a
+    # polkit request under `request`, whole, each time it changes; the
+    # key is removed when it ends. Peer to owner: what the person did,
+    # on the link, `reply` with the answer as `data`, in order so no
+    # answer gives way to another; and on the tree's pipe under
+    # `polkit-answerers`, whether anybody there may answer, as `data`.
+    # Lillecarl/pyterm#1094.
     POLKIT_ASK = "polkit-ask"
-    POLKIT_DONE = "polkit-done"
     POLKIT_ANSWER = "polkit-answer"
     POLKIT_ANSWERERS = "polkit-answerers"
 
@@ -695,8 +659,6 @@ class Field(StrEnum):
     #: paths it asks for.
     REQUEST = "request"
     PATHS = "paths"
-    #: In `report-log`: how many lines of the log to send.
-    LINES = "lines"
     PORT = "port"
     PROGRAM = "program"
     PROFILE = "profile"

@@ -34,9 +34,9 @@ import json
 import os
 import re
 import shutil
-import socket
 import statistics
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -44,13 +44,12 @@ from collections import Counter
 from pathlib import Path
 
 import anyio
-from libpymux.wire import MSGPACK, MSGPACK_ZSTD, encode_json
+from libpymux.wire import MSGPACK, MSGPACK_ZSTD
 from prompt_toolkit.data_structures import Size
 from prompt_toolkit.output import ColorDepth
 from session import once
 
 from pymux.core.main import Pymux
-from pymux.pipes.posix import PosixSocketConnection
 
 TICK = 0.005
 STALL = float(os.environ.get("PYMUX_STALL_MS") or 10) / 1000
@@ -131,15 +130,11 @@ async def calibrate() -> int:
     return caught
 
 
-def attach_over_a_socket(pymux: Pymux, offer: dict) -> tuple[socket.socket, object]:
-    "A client's socket, and the server's connection for it."
-    server_sock, client_sock = socket.socketpair()
-    before = set(pymux.connections)
-    pymux.serving.accept_connection(PosixSocketConnection(server_sock))
-    (connection,) = set(pymux.connections) - before
-    client_sock.sendall(
-        encode_json({"cmd": "size", "data": [SIZE.rows, SIZE.columns]})
-        + encode_json(
+def attach_packets(offer: dict) -> list[str]:
+    "What a client sends to attach, as JSON, for `drain_client.py`."
+    return [
+        json.dumps({"cmd": "size", "data": [SIZE.rows, SIZE.columns]}),
+        json.dumps(
             {
                 "cmd": "start-gui",
                 "detach-others": False,
@@ -159,27 +154,26 @@ def attach_over_a_socket(pymux: Pymux, offer: dict) -> tuple[socket.socket, obje
                 "data": "",
                 **offer,
             }
-        )
-    )
-    return client_sock, connection
+        ),
+    ]
 
 
 async def measure(name: str, offer: dict) -> dict:
     lateness: list[float] = []
     pymux = Pymux()
     workdir = Path(tempfile.mkdtemp())
-    pymux.socket_name = str(workdir / "pymux.sock")
+    socket_name = pymux.serving.listen_on_socket(str(workdir / "pymux.sock"))
     dump_path = OUT / ("faulthandler-%s.txt" % name)
     with dump_path.open("w") as dump:
         async with pymux.running():
-            client_sock, connection = attach_over_a_socket(pymux, offer)
-            # `cat` is the client: it takes every byte, in a process of
-            # its own, as fast as a terminal that keeps up.
+            # The client takes every byte, in a process of its own, as
+            # fast as a terminal that keeps up.
+            drainer = Path(__file__).with_name("drain_client.py")
             async with await anyio.open_process(
-                ["cat"], stdin=client_sock.fileno(), stdout=subprocess.DEVNULL
+                [sys.executable, str(drainer), socket_name, *attach_packets(offer)], stdout=subprocess.DEVNULL
             ) as reader:
                 state = await once(
-                    lambda: connection.client is not None and connection.client.state,
+                    lambda: next((c.client.state for c in pymux.connections if c.client is not None), None),
                     10.0,
                     "the server never made a client",
                 )
@@ -220,7 +214,6 @@ async def measure(name: str, offer: dict) -> dict:
                     finally:
                         if player.returncode is None:
                             player.kill()
-                client_sock.close()
                 reader.kill()
 
     stacks = loop_stacks(dump_path)

@@ -8,7 +8,6 @@ from __future__ import annotations
 import errno
 import socket
 
-import anyio
 from fairclock import anyio as fair_anyio
 
 from pymux.introspect import descriptor_kinds
@@ -28,21 +27,17 @@ async def test_a_listener_out_of_descriptors_takes_the_next_client(tmp_path, mon
         return accept(self)
 
     monkeypatch.setattr(socket.socket, "accept", out_of_descriptors_once)
-    taken = []
-    listener = bind_and_listen_on_posix_socket(str(tmp_path / "s"), taken.append)
-    async with anyio.create_task_group() as tasks:
-        tasks.start_soon(listener.serve)
+    listener = bind_and_listen_on_posix_socket(str(tmp_path / "s"))
+    try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
             client.connect(listener.socket_name)
             with fair_anyio.fail_after(10):
-                while not taken:
-                    await anyio.lowlevel.checkpoint()
-        tasks.cancel_scope.cancel()
-    listener.close()
-    for connection in taken:
-        connection.close()
+                carrier = await listener.accept()
+            async with carrier:
+                pass
+    finally:
+        listener.close()
     assert refused
-    assert len(taken) == 1
 
 
 def test_a_crash_report_counts_descriptors_by_what_they_are(tmp_path):
