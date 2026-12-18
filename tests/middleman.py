@@ -58,6 +58,7 @@ stream nobody can read.
 from __future__ import annotations
 
 import base64
+import errno
 import os
 import re
 import select
@@ -70,7 +71,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from fairclock import Deadline
 
-from tests.drive_with_pty import SHOWS_OSC_99, Terminal, run_cli
+from tests.drive_with_pty import SHOWS_OSC_99, Failed, Terminal, run_cli
 
 #: How long the wire has to stay quiet before `settle` stops reading,
 #: in seconds. `settle` reads the wire while `wait_for_size` waits, and
@@ -207,7 +208,7 @@ class Pane:
         # Opening for writing is what lets the forwarder past its own
         # open, so the pane is running from here on. It stays open for
         # the whole session: closing it is what ends the forwarder.
-        self.writer = os.open(self.fifo, os.O_WRONLY)
+        self.writer = self._open_the_pane()
 
         self.size_file = size
 
@@ -218,6 +219,55 @@ class Pane:
         self.terminal.write(b"\x1b[O" + SHOWS_OSC_99)
         self.terminal.drain(0.5)
         self.wait_for_size()
+        self._until_a_fence_comes_back()
+
+    def _open_the_pane(self) -> int:
+        """
+        Open the fifo the pane's forwarder reads, once the forwarder runs.
+
+        A blocking open waits for ever on a pane that never started, and a
+        loaded run that hung there was killed at the file's timeout with
+        the server's log lost. Nothing says when a reader opens a fifo,
+        so this tries again until `SIZE_TIMEOUT`.
+        """
+        assert self.terminal is not None
+        deadline = Deadline(SIZE_TIMEOUT, self.terminal.pids)
+        while True:
+            try:
+                writer = os.open(self.fifo, os.O_WRONLY | os.O_NONBLOCK)
+            except OSError as error:
+                if error.errno != errno.ENXIO:
+                    raise
+                if deadline.passed():
+                    raise Failed("the pane's program never opened %s, after %s" % (self.fifo, deadline)) from None
+                time.sleep(0.05)
+                continue
+            os.set_blocking(writer, True)
+            return writer
+
+    def _until_a_fence_comes_back(self) -> None:
+        """
+        Send a probe fence through the pane until one comes back.
+
+        The server sends a notification to a terminal only once it read
+        that terminal's answer to the OSC 99 query, and nothing says when
+        it did. Under load the answer came after any fixed wait, and the
+        first fence of a file went to a terminal the server did not know
+        yet: 4 of 20 loaded `checks.pymux-vterm` runs stalled on it.
+        """
+        assert self.terminal is not None
+        deadline = Deadline(SIZE_TIMEOUT, self.terminal.pids)
+        probe = 0
+        while True:
+            probe += 1
+            token = base64.b64encode(b"probe-%d" % probe)
+            os.write(self.writer, fence_sequence(token))
+            try:
+                self.terminal.wait_for(token, timeout=1.0)
+                return
+            except Failed:
+                if deadline.passed():
+                    raise
 
     def wait_for_size(self) -> None:
         """
