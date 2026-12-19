@@ -26,6 +26,8 @@ __all__ = ["NO_ANSWER", "NO_ANSWER_IN", "CommandClient"]
 #: A server ends every command with its exit code. A peer that closes
 #: without one ran no command, or is not a pymux server. Lillecarl/pyterm#608.
 NO_ANSWER = "pymux: %s closed the connection with no answer. Is a pymux server listening there?\n"
+#: Why the session under the connection ended, after `NO_ANSWER`.
+LOST = "pymux: the session ended: %s\n"
 #: A server that has not answered when the caller's patience ends.
 NO_ANSWER_IN = "pymux: %s gave no answer in %g seconds.\n"
 
@@ -59,6 +61,7 @@ class CommandClient(Client):
     async def _run_command(self, command: str, pane_id: str | None, timeout: float | None) -> int:
         exit_code = None
         timed_out = False
+        lost: BaseException | None = None
         framer = Framer()
         try:
             async with dialing_unix(self.socket_name, self.socket) as stream:
@@ -98,8 +101,8 @@ class CommandClient(Client):
                             elif packet[Field.CMD] == Packet.EXIT:
                                 exit_code = packet[Field.CODE]
                 timed_out = waited.cancelled_caught
-        except anyio.BrokenResourceError:
-            pass
+        except anyio.BrokenResourceError as broken:
+            lost = broken.__cause__ or broken
         if timed_out:
             # Not NO_ANSWER: the server may be alive and slow, and a
             # close is a different fault. Lillecarl/pyterm#1002.
@@ -107,5 +110,7 @@ class CommandClient(Client):
             return 1
         if exit_code is None:
             sys.stderr.write(NO_ANSWER % (self.socket_name,))
+            if lost is not None:
+                sys.stderr.write(LOST % (lost,))
             return 1
         return exit_code
