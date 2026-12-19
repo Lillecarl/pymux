@@ -21,6 +21,7 @@ from prompt_toolkit.output.vt100 import Vt100_Output
 from tether.session import SessionLost
 
 from .audio import AudioClient, sound_devices
+from .command import LOST, NO_ANSWER
 from .reconnect import draw
 from .sender import Sender
 from .terminal import DELETE_EVERY_IMAGE, TerminalClient, keyboard_readable
@@ -96,6 +97,12 @@ class PosixClient(TerminalClient):
         self._carriers_at_notice: int | None = None
         #: Set when that count is taken.
         self._notice_heard = anyio.Event()
+        #: Some server sent this client a packet. One that never did and
+        #: lost its session met no pymux server, or one that speaks no
+        #: tether: an older build. Lillecarl/pyterm#1135.
+        self._answered = False
+        #: Why the session under the last connection was lost.
+        self._lost: BaseException | None = None
 
         #: Sound, where this machine can play it. Lillecarl/pyterm#659.
         devices = sound_devices()
@@ -134,6 +141,9 @@ class PosixClient(TerminalClient):
                     self.audio.close()
                 self.browsers.stop_all()
                 self._leave_the_terminal()
+        if not self._answered and self._lost is not None:
+            sys.stderr.write(NO_ANSWER % (self.socket_name,) + LOST % (self._lost,))
+            self.exit_code = 1
 
     async def _follow_the_size(self, resizes: AsyncIterator[int]) -> None:
         async for _signal in resizes:
@@ -233,10 +243,15 @@ class PosixClient(TerminalClient):
         while True:
             try:
                 data = await stream.receive()
-            except anyio.EndOfStream, anyio.ClosedResourceError, anyio.BrokenResourceError:
-                # The server closed, or went. (E.g. the server process died.)
+            except anyio.EndOfStream, anyio.ClosedResourceError:
+                # The server closed.
+                return
+            except anyio.BrokenResourceError as broken:
+                # The server went. (E.g. the server process died.)
+                self._lost = broken.__cause__ or broken
                 return
             for packet in reader.feed(data):
+                self._answered = True
                 if packet[Field.CMD] == Packet.BROWSER:
                     # Held until the browser ends, which then says so.
                     tasks.start_soon(self.browsers.run, packet, None)
