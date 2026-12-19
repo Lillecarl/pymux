@@ -24,8 +24,8 @@ import anyio
 import pytest
 from fairclock import Deadline, pids_naming
 from fairclock import anyio as fair_anyio
-from libpymux.dialing import LOCAL_LINGER, ChannelStream, dialing_unix
-from libpymux.protocol import Field, Framer, Packet
+from libpymux.dialing import ChannelStream, dialing_unix
+from libpymux.protocol import LOCAL_LINGER, Field, Framer, Packet
 from libpymux.sockets import socket_directory
 from libpymux.wire import encode_json
 from test_jobs_over_the_socket import CLI_TIMEOUT, _wait_for_server, cli

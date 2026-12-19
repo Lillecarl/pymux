@@ -10,7 +10,8 @@ from typing import TYPE_CHECKING, Any
 
 import anyio
 import anyio.abc
-from libpymux.dialing import LABEL, LOCAL_LINGER, ChannelStream, hosted, unix_opener
+from libpymux.dialing import ChannelStream, hosted, unix_opener
+from libpymux.protocol import LABEL, LOCAL_LINGER
 from tether.session import SessionLost, Settings
 
 from ..client.defaults import is_ssh_url

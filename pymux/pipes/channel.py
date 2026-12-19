@@ -12,8 +12,7 @@ from collections import deque
 from typing import TYPE_CHECKING, override
 
 import anyio
-from libpymux.dialing import LABEL
-from libpymux.protocol import Message
+from libpymux.protocol import LABEL, Message
 from libpymux.wire import Compressor, PacketReader
 from tether.session import SessionLost
 

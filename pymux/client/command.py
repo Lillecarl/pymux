@@ -11,13 +11,13 @@ from __future__ import annotations
 import json
 import socket
 import sys
+import time
 from typing import override
 
-import anyio
 from libpymux.agentic import caller_fields
-from libpymux.dialing import dialing_unix
-from libpymux.protocol import Field, Framer, Packet
+from libpymux.protocol import LABEL, LOCAL_LINGER, Field, Framer, Packet
 from libpymux.wire import encode_json
+from tether.blocking import BlockingChannel, Lost, Settings
 
 from .base import Client
 
@@ -33,7 +33,7 @@ NO_ANSWER_IN = "pymux: %s gave no answer in %g seconds.\n"
 
 
 class CommandClient(Client):
-    "One command to the server on a unix socket, over a tether session, and its answer."
+    "One command to the server on a unix socket, over a blocking tether channel, and its answer."
 
     def __init__(self, socket_name: str) -> None:
         self.socket_name = socket_name
@@ -56,16 +56,16 @@ class CommandClient(Client):
             the path. `None`, the default, waits the way the attach
             always has.
         """
-        return anyio.run(self._run_command, command, pane_id, timeout)
-
-    async def _run_command(self, command: str, pane_id: str | None, timeout: float | None) -> int:
         exit_code = None
         timed_out = False
-        lost: BaseException | None = None
+        lost: Lost | None = None
         framer = Framer()
+        deadline = None if timeout is None else time.monotonic() + timeout
         try:
-            async with dialing_unix(self.socket_name, self.socket) as stream:
-                await stream.send(
+            # Blocking, with no event loop: one command pays no anyio and no
+            # asyncio to start. Lillecarl/pyterm#1146.
+            with BlockingChannel.dialing(self.socket, LABEL, Settings(linger=LOCAL_LINGER)) as channel:
+                channel.send(
                     encode_json(
                         {
                             Field.CMD: Packet.RUN_COMMAND,
@@ -80,29 +80,29 @@ class CommandClient(Client):
                         }
                     )
                 )
-                with anyio.move_on_after(timeout) as waited:
-                    # The exit code is the last word, so the read ends with it:
-                    # after `upgrade-server` the old server execs before it
-                    # closes, and the next build ends the connection only once
-                    # it serves. Lillecarl/pyterm#1135.
-                    while exit_code is None:
-                        try:
-                            data = await stream.receive()
-                        except anyio.EndOfStream:
-                            break
-                        for packet_data in framer.feed(data):
-                            packet = json.loads(packet_data.decode("utf-8"))
-                            if packet[Field.CMD] == Packet.OUT:
-                                sys.stdout.write(packet[Field.DATA])
-                                sys.stdout.flush()
-                            elif packet[Field.CMD] == Packet.ERR:
-                                sys.stderr.write(packet[Field.DATA])
-                                sys.stderr.flush()
-                            elif packet[Field.CMD] == Packet.EXIT:
-                                exit_code = packet[Field.CODE]
-                timed_out = waited.cancelled_caught
-        except anyio.BrokenResourceError as broken:
-            lost = broken.__cause__ or broken
+                # The exit code is the last word, so the read ends with it. An
+                # `upgrade-server` waits for the ack of it before the exec, so it
+                # arrives on the one carrier. Lillecarl/pyterm#1135.
+                while exit_code is None:
+                    try:
+                        data = channel.receive(deadline)
+                    except EOFError:
+                        break
+                    except TimeoutError:
+                        timed_out = True
+                        break
+                    for packet_data in framer.feed(data):
+                        packet = json.loads(packet_data.decode("utf-8"))
+                        if packet[Field.CMD] == Packet.OUT:
+                            sys.stdout.write(packet[Field.DATA])
+                            sys.stdout.flush()
+                        elif packet[Field.CMD] == Packet.ERR:
+                            sys.stderr.write(packet[Field.DATA])
+                            sys.stderr.flush()
+                        elif packet[Field.CMD] == Packet.EXIT:
+                            exit_code = packet[Field.CODE]
+        except Lost as error:
+            lost = error
         if timed_out:
             # Not NO_ANSWER: the server may be alive and slow, and a
             # close is a different fault. Lillecarl/pyterm#1002.

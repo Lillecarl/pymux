@@ -18,9 +18,9 @@ from tether.carrier import Carrier
 from tether.mux import Mux, Side
 from tether.session import Channel, Session, SessionLost, Settings
 
+from .protocol import LABEL, LOCAL_LINGER
+
 __all__ = [
-    "LABEL",
-    "LOCAL_LINGER",
     "ChannelStream",
     "OpenLink",
     "ServerNotRunning",
@@ -29,16 +29,6 @@ __all__ = [
     "hosted",
     "unix_opener",
 ]
-
-#: The label of a channel that carries one connection.
-LABEL = "pymux"
-
-#: How long a server waits for a client on this machine that went away.
-#:
-#: A local client goes away for one reason that comes back: an upgrade,
-#: which takes no client for about a second (Lillecarl/pyterm#752). A
-#: killed client never comes back, and it holds its seat until this ends.
-LOCAL_LINGER = 5.0
 
 #: A new byte stream to the server, once per carrier.
 OpenLink = Callable[[], Awaitable[anyio.abc.ByteStream]]

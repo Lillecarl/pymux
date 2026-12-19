@@ -18,7 +18,7 @@ from contextlib import contextmanager, suppress
 from typing import TYPE_CHECKING
 
 import anyio
-from libpymux.dialing import LABEL
+from libpymux.protocol import LABEL
 from tether.rpc import Calls
 from tether.session import AnyChannel, Channel, Session, SessionLost, SessionServer
 

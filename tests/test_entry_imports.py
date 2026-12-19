@@ -14,8 +14,11 @@ one has already imported whatever the rest of the suite pulled in.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+
+from fake_server import FakeServer
 
 #: What the detached path must never carry in.
 FOREIGN = ("prompt_toolkit", "asyncssh", "anyio")
@@ -55,6 +58,39 @@ def test_a_command_client_imports_no_toolkit():
     """
     assert not [m for m in modules_after_import("import pymux.client.command;") if m.startswith("prompt_toolkit")], (
         "the command client imported the TUI stack: every detached command pays it"
+    )
+
+
+#: A fresh interpreter runs one command through the entry, then prints its modules.
+RUN_A_COMMAND = """
+import atexit, json, sys
+atexit.register(lambda: sys.stderr.write("MODULES " + json.dumps(sorted(sys.modules)) + "\\n"))
+sys.argv = ["pymux", "-S", %r, "display-message", "hello"]
+from pymux.entry_points.run_pymux import run
+run()
+"""
+
+
+def test_a_command_loads_no_event_loop(tmp_path):
+    """
+    A command dials, asks and reads the answer on a blocking channel: it
+    starts no event loop, so it pays neither anyio nor asyncio.
+    Lillecarl/pyterm#1146.
+    """
+    server = FakeServer(tmp_path / "fake.sock", [("hello\n", "", 0)])
+    try:
+        ran = subprocess.run(
+            [sys.executable, "-c", RUN_A_COMMAND % (server.path,)],
+            capture_output=True,
+            text=True,
+            env={key: value for key, value in os.environ.items() if key not in ("PYMUX", "TMUX")},
+        )
+    finally:
+        server.close()
+    assert (ran.returncode, ran.stdout, server.asked) == (0, "hello\n", ["display-message hello"]), ran.stderr
+    modules = json.loads(ran.stderr.rpartition("MODULES ")[2])
+    assert not [m for m in modules if m.startswith(("anyio", "asyncio", "trio"))], (
+        "a command started an event loop: every detached command pays it"
     )
 
 

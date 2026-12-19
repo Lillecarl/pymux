@@ -34,6 +34,8 @@ from typing import Any
 __all__ = [
     "CAPABILITY_SINCE",
     "END",
+    "LABEL",
+    "LOCAL_LINGER",
     "OLDEST_PEER_VERSION",
     "PEER_VERSION",
     "READ_SIZE",
@@ -55,6 +57,16 @@ type Message = dict[str, Any]
 
 #: The byte that ends one JSON message on the wire.
 END = b"\0"
+
+#: The label of a tether channel that carries one connection.
+LABEL = "pymux"
+
+#: How long a server waits for a client on this machine that went away.
+#:
+#: A local client goes away for one reason that comes back: an upgrade,
+#: which takes no client for about a second (Lillecarl/pyterm#752). A
+#: killed client never comes back, and it holds its seat until this ends.
+LOCAL_LINGER = 5.0
 
 #: The most one read of a pymux connection takes: more than a unix
 #: socket holds (208 KB here), so a read takes whatever is there. Measured:
