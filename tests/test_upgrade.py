@@ -646,7 +646,13 @@ def test_a_link_goes_on_on_the_session_across_a_real_upgrade(server, tmp_path):
                     % (deadline, peer_log.read_text(), _server_side(server), _stacks_of(server))
                 )
             time.sleep(0.1)
-        assert "A client connects again on its session" in _log_of(server)
+        # The peer says so at its next carrier, before it opens the channel the server logs.
+        while "A client connects again on its session" not in _log_of(server):
+            assert not deadline.passed(), "the server never served the link again in %s:\n%s" % (
+                deadline,
+                _log_of(server),
+            )
+            time.sleep(0.1)
     finally:
         cli(peer, "kill-server")
 
