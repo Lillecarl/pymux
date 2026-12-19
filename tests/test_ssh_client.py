@@ -429,6 +429,41 @@ async def test_the_flat_guess_when_find_cannot_run(monkeypatch):
     assert "".join(said).strip() == pymux.session_name, said
 
 
+async def test_a_far_socket_that_speaks_no_tether_fails_the_command(capfd):
+    """
+    The far socket hangs up on each connection, as nothing pymux does,
+    nor a pymux built before tether. The command fails at once and says
+    why, rather than wait or leave with 0. Lillecarl/pyterm#1135.
+    """
+    import tempfile
+
+    where = Path(tempfile.mkdtemp())
+    socket_path = str(where / "silent.sock")
+
+    async def hang_up(stream) -> None:
+        await stream.aclose()
+
+    listener = await anyio.create_unix_listener(socket_path)
+    async with anyio.create_task_group() as tasks:
+        tasks.start_soon(listener.serve, hang_up)
+        server, port, client_key = await create_ssh_server(where, socket_path)
+        try:
+            client = SshClient(
+                "ssh://127.0.0.1:%d%s" % (port, socket_path),
+                known_hosts=None,
+                client_keys=[client_key],
+                username="anybody",
+            )
+            with anyio.fail_after(10):
+                exit_code = await _what_it_says(client, "list-sessions", [])
+        finally:
+            server.close()
+            tasks.cancel_scope.cancel()
+    assert exit_code == 1
+    said = capfd.readouterr().err
+    assert "the peer never answered" in said, said
+
+
 async def _what_it_says(client, command, said) -> int:
     "Run a command over the channel, and collect what the server wrote."
     import io
