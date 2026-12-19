@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import io
+import logging
 import socket
 import sys
 from types import SimpleNamespace
@@ -1557,6 +1558,33 @@ async def test_connect_again_dials_a_link_that_never_came(two_servers, tmp_path)
 
     peer.handle_command("connect %s" % (later,))
     assert peer.message_log[-1] == "%s is linked already." % (later,)
+
+
+async def test_a_link_to_a_socket_with_no_tether_says_why_it_went(two_servers, tmp_path, caplog):
+    """
+    The socket hangs up on each connection, as nothing pymux does, nor a
+    pymux built before tether. The log names that, not a server that
+    closed the link: there was none. Lillecarl/pyterm#1135.
+    """
+    owner, peer, client = two_servers
+    silent = tmp_path / "silent.sock"
+
+    async def hang_up(stream) -> None:
+        await stream.aclose()
+
+    async with await anyio.create_unix_listener(silent) as listener, anyio.create_task_group() as tasks:
+        tasks.start_soon(listener.serve, hang_up)
+        with caplog.at_level(logging.INFO, logger="pymux"):
+            peer.handle_command("connect %s" % (silent,))
+            await until(
+                lambda: any("The link to %s went" % (silent,) in line for line in caplog.messages),
+                "the link goes",
+                seen=lambda: caplog.messages,
+            )
+        (went,) = [line for line in caplog.messages if "The link to %s went" % (silent,) in line][:1]
+        assert "the peer never answered" in went, went
+        peer.handle_command("disconnect %s" % (silent,))
+        tasks.cancel_scope.cancel()
 
 
 async def test_connect_names_the_form_a_machine_takes(two_servers):

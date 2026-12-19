@@ -949,8 +949,10 @@ class Peer:
                             ended = True
                             break
                         except (anyio.BrokenResourceError, anyio.ClosedResourceError) as error:
-                            if str(error):
-                                lost = ConnectionResetError(str(error))
+                            # A lost session says why only in its cause: the peer never
+                            # answered is a socket with no tether, not a server that closed.
+                            if said := str(error) or str(error.__cause__ or ""):
+                                lost = ConnectionResetError(said)
                             break
                         self.tree.pymux.peers.bytes_down += len(data)
                         for packet in reader.feed(data):
