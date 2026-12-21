@@ -12,6 +12,8 @@ and `list-jobs` names which jobs hold a terminal. Lillecarl/pyterm#558.
 from __future__ import annotations
 
 import argparse
+import os
+import threading
 
 import anyio
 import pytest
@@ -158,6 +160,14 @@ async def test_a_running_job_ends_with_its_server(pty):
             while job.pid is None:
                 await anyio.sleep(0.01)
     assert job.is_done and job.error == "stopped with the server"
+
+    # Reaped, not a zombie of the server: `kill` finds a zombie too.
+    # Lillecarl/pyterm#1091.
+    for reaper in threading.enumerate():
+        if reaper.name == "reap %d" % job.pid:
+            reaper.join(10)
+    with pytest.raises(ProcessLookupError):
+        os.kill(job.pid, 0)
 
 
 async def test_a_question_reads_a_job_on_a_terminal():

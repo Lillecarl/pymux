@@ -804,10 +804,6 @@ class CompositorChild:
                 pumps.start_soon(pipes.pump, pipes.stderr, launch.heard)
                 launch.returncode = await pipes.reap()
             logger.info("The Wayland program %d ended: %s.", pipes.pid, _how_it_ended(launch.returncode))
-        except anyio.get_cancelled_exc_class():
-            # Its compositor ended, and its windows with it.
-            pipes.send_signal(signal.SIGKILL)
-            raise
         except Exception:
             # Not into the compositor's task group, which would end every window.
             logger.exception("Reading the Wayland program %d failed.", pipes.pid)

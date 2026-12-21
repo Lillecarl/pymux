@@ -6,6 +6,8 @@ it runs, and reaped when it ends. A job's, and a Wayland program's.
 from __future__ import annotations
 
 import os
+import signal
+import threading
 from collections.abc import Callable
 from contextlib import suppress
 
@@ -97,6 +99,12 @@ class JobPipes:
         Wait for the program to end, and say how. A child that ended
         already -- during an exec -- is reaped at once; a program this
         process did not fork ends with no code.
+
+        A cancel kills the child, and a thread of its own reaps it: the
+        abandoned worker may never run its wait, because anyio's worker
+        skips a job whose waiter was cancelled before it took the job.
+        Every job stopped with its server was a zombie of the server
+        before. Lillecarl/pyterm#1091, as `PosixBackend._reap` does.
         """
         if not self.parent:
             await stranger_ended(self.pid, self._drained)
@@ -105,9 +113,13 @@ class JobPipes:
             if ended:
                 logger.info("Job program %d ended before it was watched, with %s.", self.pid, self.returncode)
             else:
-                # Abandoned on a cancel: the caller kills the child, and the
-                # thread's wait then returns.
-                self.returncode = await anyio.to_thread.run_sync(wait_for, self.pid, abandon_on_cancel=True)
+                try:
+                    self.returncode = await anyio.to_thread.run_sync(wait_for, self.pid, abandon_on_cancel=True)
+                except anyio.get_cancelled_exc_class():
+                    self.send_signal(signal.SIGKILL)
+                    threading.Thread(target=wait_for, args=(self.pid,), name="reap %d" % self.pid, daemon=True).start()
+                    self._ended = True
+                    raise
         self._ended = True
         return self.returncode
 

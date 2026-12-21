@@ -299,8 +299,7 @@ class JobTable:
                 pumps.start_soon(pipes.pump, pipes.stderr, functools.partial(land, job, "stderr"))
                 job.returncode = await pipes.reap()
         except anyio.get_cancelled_exc_class():
-            # The server is going down: no orphan.
-            pipes.send_signal(signal.SIGKILL)
+            # The server is going down: the reap killed it.
             if job.returncode is None:
                 job.error = "stopped with the server"
             raise
