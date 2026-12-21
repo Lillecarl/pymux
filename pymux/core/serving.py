@@ -113,6 +113,14 @@ class Serving:
         """
         if self.pymux.tasks is None or self.pymux.listener is None:
             raise RuntimeError("A listener is served inside `Pymux.running`, once there is one.")
+        from ..pipes.posix import BACKLOG
+
+        # Again, in the process that serves: the kernel names the last
+        # process to call `listen()` as each client's peer (SO_PEERCRED),
+        # and the one that bound the socket forked this server and left
+        # (`daemonize`). A suite's fair timeouts watch that peer.
+        # Lillecarl/pyterm#1147.
+        self.pymux.listener.socket.listen(BACKLOG)
         self.pymux.tasks.start_soon(self._serve_sessions, self.pymux.listener, handover)
 
     async def _serve_sessions(self, listener: PosixSocketListener, handover: bytes | None) -> None:
