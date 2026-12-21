@@ -31,8 +31,15 @@ from hypothesis import HealthCheck, settings
 from hypothesis.internal.entropy import deterministic_PRNG
 from prompt_toolkit.application.current import _current_app_session
 from ptyhost.process import Process
+from pyterm_pytest import fair_tether
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
+
+# tether's hello and silence timeouts forgive a loaded machine's CPU
+# wait, here and in every server and command the suite starts: a gate
+# took live servers for dead ones. Lillecarl/pyterm#1147.
+os.environ[fair_tether.ENVIRONMENT] = "1"
+fair_tether.install()
 
 import contextlib
 
