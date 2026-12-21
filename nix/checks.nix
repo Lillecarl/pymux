@@ -73,6 +73,8 @@
   makeFontsConf,
   fontconfig,
   runtimeShell,
+  # taskset, for `PYMUX_UNIT_CPUS`.
+  util-linux,
   dejavu_fonts,
   # The fonts pymux-mcp bundles, which `capture-pane --png` is judged with.
   nerd-fonts,
@@ -197,6 +199,13 @@ let
   # files they are in. Empty names none, for instance
   # `PYMUX_CPU=40 nix build --file . checks.pymux-unit.run`.
   cpuNames = builtins.getEnv "PYMUX_CPU";
+
+  # The CPUs the unit suite runs on, as `taskset --cpu-list` reads them.
+  # Its eight workers on one CPU are a machine eight times
+  # oversubscribed, on demand and without loading the host, for
+  # instance `PYMUX_UNIT_CPUS=3 nix build --file . checks.pymux-unit.run`.
+  # Lillecarl/pyterm#1147.
+  unitCpus = builtins.getEnv "PYMUX_UNIT_CPUS";
 
   # Which of the end to end checks run, comma separated and without the
   # `check_` in front, for instance
@@ -735,7 +744,7 @@ in
         # __pycache__; otherwise each worker rewrites every assert again.
         # Measured: 104 CPU s collecting on 16 workers, 54 after.
         python -m pytest $selection -q -p no:cacheprovider -p deferimport.pytest_plugin -p no:xdist --collect-only > /dev/null || true
-        python -m pytest $selection -q -p no:cacheprovider -p deferimport.pytest_plugin -n "$cores" --dist worksteal \
+        ${lib.optionalString (unitCpus != "") "${lib.getExe' util-linux "taskset"} --cpu-list ${lib.escapeShellArg unitCpus} \\\n          "}python -m pytest $selection -q -p no:cacheprovider -p deferimport.pytest_plugin -n "$cores" --dist worksteal \
           --durations="$durations" --durations-min="$least"
       '';
 
