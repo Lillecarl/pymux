@@ -211,6 +211,18 @@ async def test_run_with_timeout_streams_and_reports():
         assert job is not None and job.is_done
 
 
+async def test_a_followed_job_answers_its_output_as_written():
+    # The socket joins the answer's items with newlines, so an item is
+    # a line: a chunk that ended in its own newline came out doubled,
+    # and a line written in two pieces came out split.
+    async with create_session() as (pymux, state):
+        said, errors, code = await _tail(
+            pymux, state, "run-job --timeout 10 -- sh -c 'printf a; sleep 0.3; echo b; sleep 0.3; printf \"c\\nd\"'"
+        )
+        assert code == 0
+        assert "\n".join(said) == "ab\nc\nd"
+
+
 async def test_run_with_timeout_leaves_a_slow_job_running():
     async with create_session() as (pymux, state):
         said, errors, code = await _tail(pymux, state, "run-job --tag slow --timeout 0.2 -- sleep 30")

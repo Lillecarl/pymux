@@ -401,14 +401,17 @@ class JobTable:
             out_decode = codecs.getincrementaldecoder("utf-8")("replace")
             err_decode = codecs.getincrementaldecoder("utf-8")("replace")
             if timeout is None or timeout > 0:
-                if timeout is None:
-                    await self._drain(job, recv, out_decode, err_decode, emit)
-                else:
-                    with anyio.move_on_after(timeout) as scope:
-                        await self._drain(job, recv, out_decode, err_decode, emit)
-                    if scope.cancel_called:
-                        emit("[tail: job %d still running after %ss]" % (job.job_id, seconds(timeout)))
-                        return 124
+                said: list[str] = []
+                with anyio.move_on_after(timeout) as scope:
+                    await self._drain(job, recv, out_decode, err_decode, said.append)
+                # One emit for the whole follow: every reader takes an
+                # emit as a line, and the socket joins them with
+                # newlines, so a chunk ending in one came out doubled.
+                if text := "".join(said).removesuffix("\n"):
+                    emit(text)
+                if scope.cancel_called and timeout is not None:
+                    emit("[tail: job %d still running after %ss]" % (job.job_id, seconds(timeout)))
+                    return 124
             if job.error is not None:
                 emit("[job %d never started: %s]" % (job.job_id, job.error))
             elif not job.is_done:
