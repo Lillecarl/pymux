@@ -5,6 +5,7 @@ what its person is in the middle of.
 
 from __future__ import annotations
 
+import functools
 import time
 from typing import TYPE_CHECKING, Any, ClassVar, override
 
@@ -499,7 +500,7 @@ class ClientState:
             history=pymux.prompt_history,
             multiline=False,
             complete_while_typing=False,
-            completer=create_command_completer(pymux),
+            completer=DynamicCompleter(lambda: self.command_completer),
         )
 
         #: The answer to a polkit request, while its box shows: a
@@ -621,6 +622,16 @@ class ClientState:
         self.app.after_render += after_render
         # Last, so the images above still read the frame's arrangement.
         self.app.after_render += self.layout_manager.frame_ended
+
+    @functools.cached_property
+    def command_completer(self) -> Completer:
+        """
+        The command bar's completer, made at the first completion. Its
+        tree is argparse for every command: about a quarter second of
+        CPU that held a fresh server's loop on its first client, every
+        socket command's included. Lillecarl/pyterm#1147.
+        """
+        return create_command_completer(self.pymux)
 
     def time_message(self) -> None:
         "Take a message down `display-time` after the first frame that draws it, as tmux's status_message_set."
