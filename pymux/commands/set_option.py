@@ -166,7 +166,8 @@ def set_option(
             if target is None:
                 raise CommandException("can't find window: %s" % (named,))
 
-    if _held_by_an_owner(pymux, option, args, target) and (there := to_the_owner(pymux, args)) is not None:
+    read_as = {"target_session": Target.WINDOW} if option.scope is Scope.WINDOW else None
+    if _held_by_an_owner(pymux, option, args, target) and (there := to_the_owner(pymux, args, read_as)) is not None:
         return there
 
     if args.unset:

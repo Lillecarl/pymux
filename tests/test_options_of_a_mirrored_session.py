@@ -56,6 +56,20 @@ async def test_a_default_set_here_stays_here_and_fills_what_the_owner_left(two_s
     assert mirrored(peer).options.status_left == "here"
 
 
+async def test_set_option_names_the_window_its_target_names(two_servers):
+    "`set-option -w -t session:window` reads its -t as a window, there as here. Lillecarl/pyterm#1102."
+    owner, peer, client = two_servers
+    await linked(owner, peer, client, on_the_mirror=True)
+    await answered(peer, client, "new-window -d")
+    await until(lambda: len(mirrored(peer).arrangement.windows) == 2, "the mirror shows the second window")
+    active = owner.arrangement.get_active_window()
+    (other,) = [window for window in owner.arrangement.windows if window is not active]
+
+    await answered(peer, client, "set-option -w -t %s:%d synchronize-panes on" % (mirrored(peer).name, other.index))
+    assert other.options.synchronize_panes
+    assert not active.options.synchronize_panes
+
+
 async def test_a_window_option_set_on_the_mirror_is_the_owners(two_servers):
     owner, peer, client = two_servers
     await linked(owner, peer, client, on_the_mirror=True)

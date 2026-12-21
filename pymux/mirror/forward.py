@@ -126,15 +126,21 @@ def run_there(pymux: Pymux, command: str, arguments: list[str], name: str) -> Co
     return _run(pymux, peer, text, {}, None, None, pymux.answer, this_client(pymux))
 
 
-def to_the_owner(pymux: Pymux, namespace: argparse.Namespace) -> Coroutine[Any, Any, None] | None:
+def to_the_owner(
+    pymux: Pymux, namespace: argparse.Namespace, read_as: Mapping[str, Target] | None = None
+) -> Coroutine[Any, Any, None] | None:
     """
     The run on the owner of a command whose handler found that what it
     changes is a mirrored session's: `set-option` on a session option of
     one, which the owner holds and the tree brings back. None when the
     targets are this server's after all.
+
+    `read_as` says what a target names this time, over what the command
+    declares: `set-option`'s `-t` names a window when the option is a
+    window's, as tmux reads it. Lillecarl/pyterm#1102.
     """
     _parser, subparsers = parser_tree()
-    declared = targets_of(subparsers.choices[namespace._command])
+    declared = {**targets_of(subparsers.choices[namespace._command]), **(read_as or {})}
     return forwarded(pymux, namespace._command, namespace._arguments, namespace, declared)
 
 
