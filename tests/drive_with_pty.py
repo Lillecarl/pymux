@@ -83,6 +83,10 @@ REPO_ROOT = Path(__file__).parent.parent
 #: "socket" or "integrated". See the docstring of this file.
 ROUTE = os.environ.get("PYMUX_ROUTE", "socket")
 
+#: How long a failed check's report waits for a client to end, in
+#: seconds. Only a failure pays it.
+REPORT_WAIT = 2.0
+
 #: What `ctrl+b d` sends: the prefix key, then the letter.
 DETACH = b"\x02d"
 
@@ -677,7 +681,13 @@ class Attached:
         print(self.seen[-4000:].decode("utf-8", "replace"))
         if self.stderr_path is not None and self.stderr_path.exists():
             print("--- client stderr ---\n" + self.stderr_path.read_text(errors="replace"))
-        ended = self.client.poll()
+        # A wait, not `poll`: the read that met EIO lands while the client
+        # still exits, and `poll` then calls it running and skips its log.
+        # Lillecarl/pyterm#1145.
+        try:
+            ended = self.client.wait(timeout=REPORT_WAIT)
+        except subprocess.TimeoutExpired:
+            ended = None
         log = getattr(self, "server_log", None)
         if ended is not None:
             # A client that left without a word: its status says whether it
@@ -2371,7 +2381,12 @@ def check_a_restarted_server_gets_the_same_client(tmp):
 
         again = tmp / "restart_again.sh"
         again.write_text("printf AGAIN\nsleep 60\n")
-        started = run_cli(terminal.sock_path, ["new-session", "-d", "-s", "test", "sh %s" % again])
+        # The same log, so a failure's report reads the new server too.
+        # Lillecarl/pyterm#1040.
+        started = run_cli(
+            terminal.sock_path,
+            ["--log", str(terminal.server_log), "new-session", "-d", "-s", "test", "sh %s" % again],
+        )
         assert started.returncode == 0, started.stderr
 
         terminal.wait_for_queries()
