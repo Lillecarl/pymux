@@ -16,6 +16,7 @@ does to a window when the pane is killed.
 
 from __future__ import annotations
 
+import faulthandler
 import mmap
 import os
 import sys
@@ -32,10 +33,27 @@ FILL = bytes([0x99, 0x66, 0x33, 0xFF])
 RED = bytes([0x00, 0x00, 0xFF, 0xFF])
 
 
+def dispatched(call, log) -> None:
+    """
+    `call` the display, and leave at once if the compositor went away,
+    for the reason the end of this file gives.
+    """
+    try:
+        call()
+    except RuntimeError:
+        log.write("gone\n")
+        os._exit(0)
+
+
 def main(log_path: str, animate: bool, idle: bool, text: bool) -> None:
     log = open(log_path, "a", buffering=1)
+    faulthandler.enable(file=log)
     display = Display()
     display.connect()
+
+    def waiting_for_events() -> None:
+        display.dispatch(block=True)
+
     registry = display.get_registry()
     offered = {}
     registry.dispatcher["global"] = lambda _r, name, interface, version: offered.update({interface: (name, version)})
@@ -100,7 +118,7 @@ def main(log_path: str, animate: bool, idle: bool, text: bool) -> None:
     xdg_surface.dispatcher["configure"] = on_configure
     surface.commit()
     while not configured:
-        display.dispatch(block=True)
+        dispatched(waiting_for_events, log)
 
     width, height = size
     stride = width * 4
@@ -130,7 +148,7 @@ def main(log_path: str, animate: bool, idle: bool, text: bool) -> None:
     # pane's size did: a canvas that changes size is sent whole, so an
     # edit before it would never be one.
     while not (shown and sized):
-        display.dispatch(block=True)
+        dispatched(waiting_for_events, log)
     # One frame at the new size, taken by the client, before the square:
     # the resize and the square in one frame would go whole.
     shown.clear()
@@ -139,7 +157,7 @@ def main(log_path: str, animate: bool, idle: bool, text: bool) -> None:
     ask_for_frame()
     surface.commit()
     while not shown:
-        display.dispatch(block=True)
+        dispatched(waiting_for_events, log)
 
     for row in range(5, 9):
         start = row * stride + 10 * 4
@@ -169,7 +187,7 @@ def main(log_path: str, animate: bool, idle: bool, text: bool) -> None:
     # With --animate, a new frame each time the last was shown.
     flip = 0
     while not closing:
-        display.dispatch(block=True)
+        dispatched(waiting_for_events, log)
         if animate and shown:
             shown.clear()
             log.write("frame\n")
@@ -188,8 +206,12 @@ def main(log_path: str, animate: bool, idle: bool, text: bool) -> None:
     toplevel.destroy()
     xdg_surface.destroy()
     surface.destroy()
-    display.roundtrip()
+    dispatched(display.roundtrip, log)
 
 
 if __name__ == "__main__":
     main(sys.argv[1], "--animate" in sys.argv[2:], "--idle" in sys.argv[2:], "--text" in sys.argv[2:])
+    # Not through the interpreter's own exit, whose last collection
+    # frees pywayland's proxies after their display: wl_proxy_destroy
+    # crashed there in every run. Lillecarl/pyterm#1151.
+    os._exit(0)

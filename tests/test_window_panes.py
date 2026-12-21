@@ -903,6 +903,8 @@ async def test_the_pane_goes_when_the_window_closes(tmp_path):
         await once(lambda: "closed" in logged(log), 10.0, "the window was never asked to close")
         with fair_anyio.fail_after(10):
             await probe.wait()
+        # A probe that crashed writes its stacks into its log.
+        assert probe.returncode == 0, "\n".join(map(str, logged(log)))
         await once(lambda: not pymux.wayland.window_panes(), 10.0, "the compositor still holds the window")
         window = state.session.arrangement.get_active_window()
         assert pane not in window.panes
