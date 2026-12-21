@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 import socket
 import sys
-import time
 from typing import override
 
 from libpymux.agentic import caller_fields
@@ -60,7 +59,6 @@ class CommandClient(Client):
         timed_out = False
         lost: Lost | None = None
         framer = Framer()
-        deadline = None if timeout is None else time.monotonic() + timeout
         try:
             # Blocking, with no event loop: one command pays no anyio and no
             # asyncio to start. Lillecarl/pyterm#1146.
@@ -85,7 +83,7 @@ class CommandClient(Client):
                 # arrives on the one carrier. Lillecarl/pyterm#1135.
                 while exit_code is None:
                     try:
-                        data = channel.receive(deadline)
+                        data = channel.receive(timeout)
                     except EOFError:
                         break
                     except TimeoutError:
