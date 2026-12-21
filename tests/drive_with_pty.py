@@ -370,15 +370,21 @@ def first_alone(pool: ThreadPoolExecutor, work, items) -> list[Future]:
     return first + [pool.submit(work, item) for item in items[1:]]
 
 
-def run_cli(sock_path, args):
+def run_cli(sock_path, args, timeout=20):
     "Run a pymux CLI command against the server (like libtmux does)."
     return subprocess.run(
         [sys.executable, "-m", "pymux", "-S", str(sock_path), *args],
         cwd=str(REPO_ROOT),
         capture_output=True,
-        timeout=20,
+        timeout=timeout,
         check=False,
     )
+
+
+#: How long `upgrade-server` may take. It checks the new build in a
+#: process of its own first: 14 s of that under ten loaded copies of
+#: this suite, so the whole call passed 20 s in 5 of 10.
+UPGRADE_TIMEOUT = 120
 
 
 def read_screen(seen, rows=24, columns=80):
@@ -2436,7 +2442,9 @@ def check_an_upgraded_server_keeps_the_client_and_the_pane(tmp):
         terminal.wait_for(b"KEPT-MESSAGE")
 
         # Its own connection goes with the exec, so its answer is no verdict.
-        run_cli(terminal.sock_path, ["upgrade-server", shlex.join([sys.executable, "-m", "pymux"])])
+        run_cli(
+            terminal.sock_path, ["upgrade-server", shlex.join([sys.executable, "-m", "pymux"])], timeout=UPGRADE_TIMEOUT
+        )
         terminal.wait_for(b"pymux is being upgraded.")
         back = terminal.passed
 
