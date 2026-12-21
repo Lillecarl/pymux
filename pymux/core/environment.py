@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from ..connection.client_state import ClientState
     from .main import Pymux
 
-__all__ = ["global_environment", "pane_environment", "take_environment_from"]
+__all__ = ["global_environment", "pane_environment", "set_global", "take_environment_from"]
 
 
 def take_environment_from(pymux: Pymux, client_state: ClientState) -> None:
@@ -55,8 +55,25 @@ def take_environment_from(pymux: Pymux, client_state: ClientState) -> None:
 
 
 def global_environment(pymux: Pymux) -> dict[str, str]:
-    "tmux's global environment: the server's own, under what `set-environment -g` set."
-    return _over(dict(os.environ), pymux.global_environment)
+    """
+    tmux's global environment, as `$NAME` reads it: the server's own,
+    under what `set-environment -g` and `%hidden` set. No pane sees the
+    hidden part. Lillecarl/pyterm#1043.
+    """
+    return _over(dict(os.environ), pymux.global_environment) | pymux.hidden_environment
+
+
+def set_global(pymux: Pymux, name: str, value: str | None, hidden: bool = False) -> None:
+    """
+    Set or unset (`None`) `name` in the global environment. One name is
+    plain or hidden, never both: the last set says which, as in tmux.
+    """
+    pymux.hidden_environment.pop(name, None)
+    pymux.global_environment.pop(name, None)
+    if hidden and value is not None:
+        pymux.hidden_environment[name] = value
+    else:
+        pymux.global_environment[name] = value
 
 
 def _over(merged: dict[str, str], scope: dict[str, str | None]) -> dict[str, str]:

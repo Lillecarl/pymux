@@ -301,6 +301,7 @@ def _vary_what_no_command_reaches(pymux, client_state) -> None:
     pymux.set_by_hand["window_defaults"].update(defaults)
     assert second.arrangement.window_defaults is pymux.window_defaults
     pymux.global_environment["UNSET"] = None
+    pymux.hidden_environment.update(SECRET="kept", TOKEN="also")
     pymux.user_options[Scope.SESSION]["@plugin"] = "tmux-plugins/tpm"
     pymux.user_options[Scope.WINDOW]["@theme"] = "dark"
     pymux.set_by_hand["user_options"].update({"session @plugin", "window @theme"})

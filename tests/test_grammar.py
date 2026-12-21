@@ -18,6 +18,7 @@ from test_command_mode import press
 from test_key_tables import run_as_client
 
 from pymux.commands import call_command_handler
+from pymux.core.environment import pane_environment
 from pymux.core.main import Pymux
 from pymux.entry_points.arguments import parse_arguments
 from pymux.grammar import (
@@ -171,11 +172,23 @@ def test_a_file_reads_with_the_grammar(tmp_path):
         assert print_arguments([binding.command, *binding.arguments]) == wanted
 
 
-def test_hidden_lives_for_one_text_product_divergence(tmp_path):
-    pymux, errors = source(tmp_path, "%hidden SECRET=s\nset -g @a $SECRET\n")
+def test_a_hidden_variable_reaches_a_later_text_and_no_pane(tmp_path):
+    "tmux's ENVIRON_HIDDEN: `$NAME` reads it everywhere, a pane never. Lillecarl/pyterm#1043."
+    pymux, errors = source(tmp_path, "%hidden SECRET=s\n")
     assert errors == []
-    assert user_option(pymux, "@a") == "s"
+    pymux.handle_command("set -g @b $SECRET")
+    assert user_option(pymux, "@b") == "s"
+    assert "SECRET" not in pane_environment(pymux)
     assert "SECRET" not in pymux.global_environment
+
+
+def test_the_last_set_of_a_name_says_whether_it_is_hidden(tmp_path):
+    pymux, errors = source(tmp_path, "SHOWN=1\n%hidden SHOWN=2\n%hidden KEPT=3\n")
+    assert errors == []
+    assert pane_environment(pymux).get("SHOWN") is None
+    call_command_handler("set-environment", pymux, ["-g", "KEPT", "4"])
+    assert pane_environment(pymux)["KEPT"] == "4"
+    assert pymux.hidden_environment == {"SHOWN": "2"}
 
 
 def test_a_file_is_parsed_whole_before_it_runs(tmp_path):

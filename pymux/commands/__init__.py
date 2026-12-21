@@ -621,11 +621,10 @@ def read_commands(pymux: Pymux, text: str, line: int = 1) -> list[grammar.Comman
     The commands of `text`, read with tmux's grammar against this server.
 
     `$NAME` reads the global environment over the server's own, as in
-    tmux. `NAME=value` sets it there. `%hidden NAME=value` is seen by
-    the rest of this text only: pymux has no hidden scope for it to
-    live in. A `%if` asks a tmux format.
+    tmux. `NAME=value` sets it there, and `%hidden NAME=value` sets it
+    where only a later `$NAME` reads it. A `%if` asks a tmux format.
     """
-    from pymux.core.environment import global_environment
+    from pymux.core.environment import global_environment, set_global
     from pymux.format import Language, format_pymux_string
 
     def condition(text: str) -> bool:
@@ -634,8 +633,7 @@ def read_commands(pymux: Pymux, text: str, line: int = 1) -> list[grammar.Comman
         return format_pymux_string(pymux, text, language=Language.TMUX, windowless=True) not in ("", "0")
 
     def assign(name: str, value: str, hidden: bool) -> None:
-        if not hidden:
-            pymux.global_environment[name] = value
+        set_global(pymux, name, value, hidden)
 
     commands = grammar.parse(text, environment=global_environment(pymux), condition=condition, assign=assign, line=line)
     _known_in_blocks(commands)

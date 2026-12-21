@@ -56,19 +56,6 @@ Lillecarl/pyterm#1029.
 references = ["Lillecarl/pyterm#1029"]
 
 [[divergence]]
-name = "%hidden NAME=value lives for the text that sets it"
-command = "source-file"
-tmux = "the variable goes into the global environment, hidden from panes and show-environment"
-pymux = "the variable expands $NAME in the rest of that text only"
-test = "test_hidden_lives_for_one_text_product_divergence"
-evidence = "tmux 3.6 cmd-parse.y hidden_assignment, environ_put with ENVIRON_HIDDEN"
-reason = """
-pymux's global environment has no hidden flag, and storing the value
-there would hand a secret to every new pane. Lillecarl/pyterm#1043.
-"""
-references = ["Lillecarl/pyterm#1043", "Lillecarl/pyterm#1029"]
-
-[[divergence]]
 name = "unbinding a mouse key leaves pymux's own mouse handling"
 command = "unbind-key"
 tmux = "the mouse is default bindings in the root table, so unbind -n MouseDrag1Pane stops a drag starting copy mode"

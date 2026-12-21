@@ -8,6 +8,7 @@ if TYPE_CHECKING:
 
 
 from pymux.commands import CommandException, CommandParser, CommandScope, add_command
+from pymux.core.environment import set_global
 
 
 def set_environment(pymux: Pymux, args: argparse.Namespace) -> None:
@@ -26,11 +27,12 @@ def set_environment(pymux: Pymux, args: argparse.Namespace) -> None:
     if not name or "=" in name:
         raise CommandException("Invalid variable name: %r" % (name,))
 
-    scope = pymux.global_environment if args.g else pymux.session_environment
-    if args.u or value is None:
-        scope[name] = None
+    if args.u:
+        value = None
+    if args.g:
+        set_global(pymux, name, value)
     else:
-        scope[name] = value
+        pymux.session_environment[name] = value
 
 
 def register(subparsers: argparse._SubParsersAction[CommandParser]):

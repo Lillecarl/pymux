@@ -42,6 +42,7 @@ from ...options.tables import (
     CounterRow,
     ForgottenSeedRow,
     GlobalEnvironmentRow,
+    HiddenEnvironmentRow,
     HookRow,
     JobOutputRow,
     JobRow,
@@ -433,6 +434,7 @@ def _read(pymux: Pymux, db: apsw.Connection, takeover: Takeover) -> int | None:
     pymux.set_by_hand = by_hand
     _read_bindings(pymux, db)
     pymux.global_environment = {row.name: row.value for row in select(db, GlobalEnvironmentRow)}
+    pymux.hidden_environment = {row.name: row.value for row in select(db, HiddenEnvironmentRow)}
 
     panes: dict[int | None, Pane] = {}
 

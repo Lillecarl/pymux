@@ -172,6 +172,7 @@ class Pymux:
         "_serves_one_terminal": Keep.REBUILT,
         # What the server holds for every session.
         "global_environment": Keep.SAVED,
+        "hidden_environment": Keep.SAVED,
         "clipboard": Keep.SAVED,
         "named_buffers": Keep.SAVED,
         "prompt_history": Keep.SAVED,
@@ -490,6 +491,10 @@ class Pymux:
         # a session unset falls through to the global value rather
         # than to nothing. Lillecarl/pyterm#272.
         self.global_environment: dict[str, str | None] = {}
+        #: What `%hidden NAME=value` set: `$NAME` reads it in every
+        #: command text, and no pane and no `show-environment` sees it,
+        #: as tmux's `ENVIRON_HIDDEN`. Lillecarl/pyterm#1043.
+        self.hidden_environment: dict[str, str] = {}
 
         # What the command line and the prompts of every client took.
         # The buffers append through `leave_command_mode`, the grey

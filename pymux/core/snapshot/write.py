@@ -39,6 +39,7 @@ from ...options.tables import (
     CounterRow,
     ForgottenSeedRow,
     GlobalEnvironmentRow,
+    HiddenEnvironmentRow,
     HookRow,
     JobOutputRow,
     JobRow,
@@ -164,6 +165,8 @@ class Snapshot:
         self.running_written: set[int] = set()
         self.rows = ChangedRows(LIVE_ROWS)
         self.modes = ChangedRows((ClientModesRow,))
+        # Not in `rows_of`, which the live tables read. Lillecarl/pyterm#1043.
+        self.secrets = ChangedRows((HiddenEnvironmentRow,))
 
     def write(self, pymux: Pymux) -> None:
         "Write what `pymux` holds now over what the write before held."
@@ -178,6 +181,9 @@ class Snapshot:
         with self.db:
             written = self.rows.write(self.db, rows_of(pymux, mirrored=False))
             modes = self.modes.write(self.db, _client_mode_rows(pymux, mirrored=False))
+            secrets = self.secrets.write(
+                self.db, (HiddenEnvironmentRow(name, value) for name, value in pymux.hidden_environment.items())
+            )
             self._write_jobs(jobs)
             for table in WAYLAND_TABLES:
                 self.db.execute("DELETE FROM %s" % table)
@@ -191,6 +197,7 @@ class Snapshot:
                 self._write_program(pane)
         self.rows.written = written
         self.modes.written = modes
+        self.secrets.written = secrets
 
     def _write_jobs(self, jobs: list[Job]) -> None:
         db = self.db

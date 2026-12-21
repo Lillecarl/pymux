@@ -238,6 +238,16 @@ class GlobalEnvironmentRow:
 
 
 @dataclass(frozen=True, slots=True)
+class HiddenEnvironmentRow:
+    "A `%hidden NAME=value`: `Pymux.hidden_environment`. Lillecarl/pyterm#1043."
+
+    TABLE: ClassVar[str] = "hidden_environment"
+    KEY: ClassVar[tuple[str, ...]] = ("name",)
+    name: str
+    value: str
+
+
+@dataclass(frozen=True, slots=True)
 class UserOptionRow:
     "A user option, `@name`, of one scope: `Pymux.user_options`. Lillecarl/pyterm#1032."
 
@@ -716,6 +726,7 @@ ROWS = (
     SessionDefaultRow,
     SetByHandRow,
     GlobalEnvironmentRow,
+    HiddenEnvironmentRow,
     UserOptionRow,
     SessionRow,
     SessionEnvironmentRow,
@@ -764,10 +775,16 @@ TABLES = tuple(kind.TABLE for kind in ROWS)
 
 SCHEMA = "".join(create_table(kind) for kind in ROWS)
 
+#: The tables only the snapshot may hold: `sql` reads a live table, and a
+#: link mirrors it to every peer. `%hidden` exists to keep a secret.
+SECRET_TABLES = (HiddenEnvironmentRow.TABLE,)
+
 #: The tables of window management, which `sql` reads under `live`. A
 #: snapshot holds the jobs, the screens and the client modes beside them.
 LIVE_TABLES = tuple(
-    table for table in TABLES if table not in JOB_TABLES + SCREEN_TABLES + WAYLAND_TABLES + CLIENT_MODE_TABLES
+    table
+    for table in TABLES
+    if table not in JOB_TABLES + SCREEN_TABLES + WAYLAND_TABLES + CLIENT_MODE_TABLES + SECRET_TABLES
 )
 
 
