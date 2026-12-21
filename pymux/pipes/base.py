@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING
 from libpymux.protocol import Message
 
 if TYPE_CHECKING:
+    from tether.session import Session
+
     from .calls import Method
     from .keyed import KeyedPipe
     from .lossy import LossyPipe
@@ -40,6 +42,11 @@ class PipeConnection(ABC):
 
     #: Whether `write` can turn its stream to zstd (`compress_after`).
     can_compress = False
+
+    @property
+    def session(self) -> Session | None:
+        "The tether session this connection is a channel of; None for one that is not."
+        return None
 
     @abstractmethod
     async def write(self, frame: bytes, compress_after: bool = False, for_time: bool = False) -> None:

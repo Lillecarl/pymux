@@ -28,6 +28,7 @@ from .client import ClientRole
 
 if TYPE_CHECKING:
     from pymux.connection.client_state import ClientState
+    from pymux.mirror.link import PeerLink
     from pymux.web.stream import PaneStream
 
     from .server import ServerConnection
@@ -164,10 +165,11 @@ class Requests:
                 if reply.forwarded:
                     # A peer ran this and previews what it did: the tree
                     # it gets next says what came of it, changed or not.
-                    # Lillecarl/pyterm#875.
-                    for link in pymux.peer_links():
-                        if link.watching:
-                            link.answer()
+                    # Lillecarl/pyterm#875. Only that peer previews, and
+                    # it sent the command beside its link, on the same
+                    # tether session. Lillecarl/pyterm#1104.
+                    for link in _askers(pymux.peer_links(), self.connection):
+                        link.answer()
                 # The command ran under a client of its own, and a client
                 # that watches syncs its focus only after its own keys:
                 # a wheel over the pane a split just made would be over
@@ -216,3 +218,15 @@ def _left_on(client_state: ClientState) -> int | None:
     window = client_state.session.arrangement.get_active_window_for(client_state.app)
     pane = window.active_pane if window is not None else None
     return None if pane is None else int(pane.pane_id)
+
+
+def _askers(links: list[PeerLink], command: ServerConnection) -> list[PeerLink]:
+    """
+    The watching links that came over the session `command` came on. A
+    command on no session, or one beside no link, answers every watching
+    link, as before a peer sent its commands beside its link.
+    """
+    watching = [link for link in links if link.watching]
+    session = command.pipe_connection.session
+    beside = [link for link in watching if session is not None and link.connection.pipe_connection.session is session]
+    return beside or watching

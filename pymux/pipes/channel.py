@@ -22,7 +22,7 @@ from .keyed import ChannelKeyed
 from .lossy import LossyPipe
 
 if TYPE_CHECKING:
-    from tether.session import Channel
+    from tether.session import Channel, Session
 
     from .calls import Method
 
@@ -76,6 +76,11 @@ class ChannelConnection(PipeConnection):
         self._compressor: Compressor | None = None
         self.bytes_out = 0
         self.bytes_in = 0
+
+    @property
+    @override
+    def session(self) -> Session:
+        return self.channel.session
 
     @property
     @override

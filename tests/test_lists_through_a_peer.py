@@ -19,11 +19,19 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import ColorDepth
 from prompt_toolkit.output.vt100 import Vt100_Output
 from session import Client
-from test_a_server_mirrors_a_server import run_as, shown_here, the_probe_does_not_leave_this_machine, two_servers, until
+from test_a_server_mirrors_a_server import (
+    STAYS,
+    run_as,
+    shown_here,
+    the_probe_does_not_leave_this_machine,
+    two_servers,
+    until,
+)
 
 from pymux.answer import Answer, current_answer
 from pymux.chooser import LISTS_LINKED_SERVERS
 from pymux.commands import CommandException, handle_command
+from pymux.core.main import Pymux
 from pymux.enums import Chooser
 from pymux.mirror.traffic import Side, Traffic
 from pymux.query import SEEDS, ask
@@ -234,6 +242,44 @@ async def test_reading_the_jobs_there_owes_no_tree(two_servers):
 
     await answered(peer, client, "list-jobs")
     assert owed == []
+
+
+async def test_a_command_a_peer_forwards_owes_a_tree_to_that_peer_alone(two_servers, tmp_path):
+    """
+    Only the peer that ran a command holds a preview of it. A tree to
+    every other link costs each of them a whole tree per keystroke of
+    one person elsewhere. Lillecarl/pyterm#1104.
+    """
+    owner, peer, client = two_servers
+    other = Pymux()
+    other.options.test_mode = True
+    async with other.running():
+        await other.panes.create_window(STAYS)
+        other.handle_command("connect %s" % (owner.socket_name,))
+        (theirs,) = other.peers.by_address.values()
+        await shown_here(owner, peer, client)
+        there = owner.arrangement.get_active_window().active_pane
+        await until(lambda: there.pane_id in theirs.tree.panes, "the other peer watches too")
+        await until(lambda: len(owner.peer_links()) == 2, "the owner holds both links")
+
+        owed: dict[int, int] = {}
+        for link in owner.peer_links():
+            owed[id(link)] = 0
+
+            def answer(link=link, real=link.answer) -> None:
+                owed[id(link)] += 1
+                real()
+
+            link.answer = answer
+        # The sizes the attach sent are answered first. Lillecarl/pyterm#875.
+        await anyio.sleep(0.5)
+        owed = dict.fromkeys(owed, 0)
+
+        forwarded = run_as(peer, client, "split-window -d")
+        assert forwarded is not None, "the command goes to the owner"
+        await forwarded
+        assert sorted(owed.values()) == [0, 1], owed
+        other.stop()
 
 
 async def test_a_tag_there_joins_only_the_job_it_was_put_on(two_servers):
