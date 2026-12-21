@@ -122,7 +122,15 @@ class PosixSocketListener:
                 logger.error("Could not take a client: %s, with %d open.", error, open_descriptors())
                 await anyio.sleep(ACCEPT_RETRY_SECONDS)
                 continue
-            stream = await anyio.abc.UNIXSocketStream.from_socket(connection)
+            try:
+                stream = await anyio.abc.UNIXSocketStream.from_socket(connection)
+            except ValueError:
+                # macOS: a client that hung up before this took it fails
+                # `getpeername` with ENOTCONN, which anyio raises as
+                # ValueError. Raised from here it ended the server, panes
+                # and all, at the first such probe. Lillecarl/pyterm#1125.
+                connection.close()
+                continue
             return Mux.over(stream, Side.LISTENER)
 
     def close(self) -> None:
