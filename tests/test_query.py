@@ -95,6 +95,25 @@ async def test_the_collector_types_count_what_is_tracked():
     assert owned[0][0] >= 1, owned
 
 
+async def test_the_collector_types_never_ask_an_object_its_class():
+    "A lazy-import proxy answers `__class__` by importing a module that may be missing. Lillecarl/pyterm#1101."
+
+    class Proxy:
+        @property
+        def __class__(self):
+            raise ModuleNotFoundError("No module named 'missing'")
+
+    kept = [Proxy() for _ in range(5)]
+    async with create_session() as (pymux, _state):
+        rows = await _rows(
+            pymux,
+            "SELECT sum(objects) FROM collector_types WHERE type = :name",
+            name="%s.%s" % (Proxy.__module__, Proxy.__qualname__),
+        )
+
+    assert rows == [(len(kept),)], rows
+
+
 async def test_the_live_tables_answer_what_the_objects_hold():
     """
     One question counts every table. A table is read when the question

@@ -540,11 +540,14 @@ def _collector(pymux: Pymux) -> Iterator[CollectorView]:
 def _collector_types(pymux: Pymux) -> Iterator[CollectorTypeView]:
     # One walk of every tracked object, on the loop: about 30 ms for
     # 100 000. Only a question that reads this table pays it.
+    # `type(one)`, never `isinstance(one, ...)`: a lazy-import proxy answers
+    # `isinstance` by importing its module, which may be missing.
+    # Lillecarl/pyterm#1101.
     for generation in range(len(gc.get_stats())):
         counted = Counter(
             (
                 "%s.%s" % (type(one).__module__, type(one).__qualname__),
-                getattr(one, "__module__", None) if isinstance(one, (FunctionType, type)) else None,
+                getattr(one, "__module__", None) if issubclass(type(one), (FunctionType, type)) else None,
             )
             for one in gc.get_objects(generation)
         )
