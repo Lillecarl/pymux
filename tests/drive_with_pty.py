@@ -708,6 +708,12 @@ class Attached:
             probes = [line for line in log.read_text(errors="replace").splitlines() if "PROBE" in line]
             if probes:
                 print("--- probes ---\n" + "\n".join(probes[-25:]))
+            # faulthandler writes a fatal signal here, not to the log: a log
+            # that just stops is a SIGKILL only when these are empty too.
+            # Lillecarl/pyterm#1145.
+            for stacks in sorted(log.parent.glob("stacks-*.log")):
+                if stacks.stat().st_size:
+                    print("--- %s ---\n%s" % (stacks.name, stacks.read_text(errors="replace")[-4000:]))
 
 
 def _ending(returncode: int) -> str:

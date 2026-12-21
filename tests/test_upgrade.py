@@ -107,7 +107,13 @@ def _server_side(sock) -> str:
         except OSError:
             continue
         running.append("  %d %s" % (pid, argv))
-    return "processes of this test:\n%s\nthe server's log:\n%s" % ("\n".join(running) or "  none", said)
+    # faulthandler writes a fatal signal beside the log, not in it.
+    stacks = "".join(
+        "%s:\n%s\n" % (path.name, path.read_text(errors="replace")[-4000:])
+        for path in sorted(sock.parent.glob("stacks-*.log"))
+        if path.stat().st_size
+    )
+    return "processes of this test:\n%s\nthe server's log:\n%s%s" % ("\n".join(running) or "  none", said, stacks)
 
 
 #: An upgrade slower than this leaves the server's side in the run's
