@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import base64
 import io
+from pathlib import Path
 
 import pytest
 from PIL import Image
+from platformdirs import user_pictures_dir
 from prompt_toolkit.application.current import set_app
 from test_a_session_on_a_pyte_screen import COLUMNS, ROWS, attached, pymux, settled, shows  # noqa: F401
 from test_capture_pane_as_png import FALLBACK, FONTS, KITTY_RED, RED, pytestmark  # noqa: F401
@@ -176,11 +178,15 @@ async def test_without_print_it_says_so(pymux):
 
 @pytest.fixture
 def pictures(tmp_path, monkeypatch):
-    "A pictures directory that xdg-user-dirs names, as a desktop sets it up."
-    shots = tmp_path / "shots"
-    (tmp_path / "user-dirs.dirs").write_text('XDG_PICTURES_DIR="%s"\n' % (shots,))
+    """
+    A pictures directory that xdg-user-dirs names, as a desktop sets it
+    up. macOS has no such file: its pictures are `~/Pictures`, so HOME
+    moves too. Lillecarl/pyterm#1125.
+    """
+    (tmp_path / "user-dirs.dirs").write_text('XDG_PICTURES_DIR="%s"\n' % (tmp_path / "shots",))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    return shots
+    monkeypatch.setenv("HOME", str(tmp_path))
+    return Path(user_pictures_dir())
 
 
 async def test_o_saves_a_new_picture_in_the_pictures_directory(pymux, pictures):
