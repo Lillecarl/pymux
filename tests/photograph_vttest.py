@@ -381,7 +381,7 @@ class Camera:
             and any(differences(shots[earlier], shots[later]) == 0 for earlier in range(later - 1))
         )
 
-    def take_them(self, work: Path, log_path: Path):
+    def take_them(self, work: Path, log_path: Path, how_busy=None):
         """
         The director: photograph each screen until the walker has gone.
 
@@ -391,7 +391,12 @@ class Camera:
         `_settle` is the fence for the rest, and it is a placeholder. It
         takes pictures until two in a row are the same, which says the
         terminal has stopped drawing but not that it drew what the
-        walker last sent. A real paint fence is `wlr-screencopy` with
+        walker last sent. `how_busy` closes part of that gap: a
+        terminal that is behind and starved draws nothing between two
+        pictures either, and bare xterm was once photographed halfway
+        through "9 Test of known bugs / 2 Bug B: Scrolling region #2",
+        with letters on the screen that the rest of the bytes took away.
+        Lillecarl/pyterm#1017. A real paint fence is `wlr-screencopy` with
         `copy_with_damage`, which returns on the next committed frame;
         `grim` cannot ask for that.
         """
@@ -445,6 +450,7 @@ class Camera:
                         ended,
                         "the screen of %r" % identity,
                         log_path,
+                        how_busy=how_busy,
                     )
                 os.write(self.go, b"go\n")
                 deadline = time.monotonic() + NEXT_SCREEN_TIMEOUT
@@ -482,7 +488,7 @@ def one_side(terminal, seat, side, into_pane, work, room):
             "exec sh %s" % shlex.quote(str(script)),
             work,
             log_path,
-            camera.take_them(work, log_path),
+            camera.take_them(work, log_path, seat.how_busy),
         )
     finally:
         camera.close()
