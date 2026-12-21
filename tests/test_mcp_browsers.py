@@ -143,7 +143,8 @@ async def test_an_agent_fills_a_form_and_reads_what_the_page_logged(server, seat
     assert [one["name"] for one in await call(server, "browser.list")] == ["probe"]
 
     snapshot = await call(server, "browser.snapshot", name="probe")
-    word = next(line for line in snapshot.splitlines() if "textbox" in line)
+    word = next((line for line in snapshot.splitlines() if "textbox" in line), None)
+    assert word is not None, "no textbox; the load said %r, the snapshot:\n%s" % (opened.get("page"), snapshot)
     go = next(line for line in snapshot.splitlines() if "button" in line and '"Go"' in line)
     # Each operation connects anew, so a ref outlives the call that made it.
     await call(server, "browser.type", name="probe", text="hello", ref=ref(word))
