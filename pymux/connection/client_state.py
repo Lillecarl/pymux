@@ -606,16 +606,18 @@ class ClientState:
             if self.client is None:
                 return
             renderer = self.app.renderer
-            sizes = self.client.graphics.text_sizes
-            # A frame with no screen before it erases the terminal first.
-            if renderer.last_rendered_screen is None:
-                sizes.frame_erases()
-            elif sizes.speaks and renderer.pending_screen is not None:
+            graphics = self.client.graphics
+            sizes = graphics.text_sizes
+            if renderer.last_rendered_screen is not None and sizes.speaks and renderer.pending_screen is not None:
                 try:
                     if sizes.will_lose_a_block(self.graphics_views(renderer.pending_screen)):
                         renderer.request_full_redraw()
                 except Exception:
                     logger.exception("Checking the text at another size failed.")
+            # A frame with no screen before it erases the terminal first.
+            # Checked after the blocks, whose full frame is this one.
+            if renderer.last_rendered_screen is None:
+                graphics.frame_erases()
 
         self.app.before_render += self.layout_manager.frame_started
         self.app.before_output += before_output

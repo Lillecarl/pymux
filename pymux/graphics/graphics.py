@@ -764,6 +764,11 @@ class ClientGraphics:
 
     # ------------------------------------------------------------------
 
+    def frame_erases(self) -> None:
+        "A full frame erases the screen first, and whatever this client drew in its cells."
+        self.text_sizes.frame_erases()
+        self.cells.frame_erases()
+
     def reset(self) -> None:
         """
         Remove everything that this client put on the outer terminal.

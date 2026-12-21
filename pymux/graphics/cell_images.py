@@ -103,6 +103,15 @@ class CellImages:
     def render_blocks(self, views: Iterable[PaneView]) -> None:
         self._render(self._collect_blocks, views)
 
+    def frame_erases(self) -> None:
+        """
+        A full frame paints every cell, and the pixels of an image in
+        them with it: draw the images again after it. The frame may be
+        anybody's, such as a late answer of the terminal. Lillecarl/pyterm#1021.
+        """
+        if self._placements:
+            self._redraw = True
+
     def reset(self) -> None:
         "Forget what was drawn and what is being encoded; cells that showed an image are painted again."
         self._pending = set()
