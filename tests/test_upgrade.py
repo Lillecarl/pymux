@@ -34,9 +34,14 @@ from tether.session import Settings
 
 from pymux.mirror.dial import dial, dial_beside
 
+#: What keeps a pane's program running past the test: teardown kills it.
+#: `sleep 60` ended inside a test pinned to one loaded CPU, which took 90 s,
+#: and its pane closed under the upgrade it was to survive.
+OUTLIVES_THE_TEST = "sleep 3600"
+
 #: What the counted pane prints: one numbered line every 20 ms, past the
 #: upgrade, then it touches a file and waits.
-COUNT = 'i=0; while [ $i -lt %d ]; do i=$((i+1)); echo "line $i"; sleep 0.02; done; touch %s; sleep 60'
+COUNT = 'i=0; while [ $i -lt %d ]; do i=$((i+1)); echo "line $i"; sleep 0.02; done; touch %s; ' + OUTLIVES_THE_TEST
 LINES = 300
 
 #: The file the counted pane touches once it printed every line.
@@ -361,7 +366,7 @@ def test_an_upgrade_keeps_every_pane_and_its_program(server, tmp_path, new_build
     assert pid == old
     if READS_PROC:
         assert (b"resume-server" in _cmdline(pid)) == (new_build == "same")
-    _answer(server, "split-window", "-d", "sleep 60")
+    _answer(server, "split-window", "-d", OUTLIVES_THE_TEST)
     newest = max(int(one) for one in _answer(server, "list-panes", "-F", "#{pane_pid}").split())
     if READS_PROC:
         # The server forks its programs itself.
@@ -545,7 +550,7 @@ def test_an_upgrade_keeps_a_pane_whose_program_ended(server):
 
     assert _dead(server, pane) == "1", _log_of(server)
     assert "last words" in _once_it_answers(server, "capture-pane", "-p", "-t", pane)
-    _answer(server, "respawn-pane", "-t", pane, "sleep 60")
+    _answer(server, "respawn-pane", "-t", pane, OUTLIVES_THE_TEST)
     _shell_answers(server)
 
 
@@ -633,7 +638,7 @@ def test_a_link_goes_on_on_the_session_across_a_real_upgrade(server, tmp_path):
     "A peer daemon linked to the server goes on on its session after the exec. Lillecarl/pyterm#1135."
     peer = tmp_path / "peer.sock"
     peer_log = tmp_path / "peer.log"
-    started = cli(peer, "--log", peer_log, "new-session", "-d", "-x", "80", "-y", "24", "sleep 60")
+    started = cli(peer, "--log", peer_log, "new-session", "-d", "-x", "80", "-y", "24", OUTLIVES_THE_TEST)
     assert started.returncode == 0, started.stderr.decode()
     _wait_for_server(peer)
     try:
