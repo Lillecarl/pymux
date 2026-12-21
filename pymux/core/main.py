@@ -745,8 +745,8 @@ class Pymux:
         `running()`.
         """
         if introspect.answer_signal() is not None:
-            # Only a real server: the suite's hang guard is the same
-            # single faulthandler timer, and the loop watch would take it.
+            # Only a real server: the stall dump writes to the file the
+            # signal answers into.
             self.stall_stacks = introspect.stacks_stream()
             introspect.time_the_collector()
         introspect.log_what_escapes()

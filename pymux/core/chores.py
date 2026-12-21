@@ -7,8 +7,10 @@ one, and none of them may take the server with it.
 
 from __future__ import annotations
 
-import faulthandler
+import sys
+import threading
 import time
+import traceback
 from functools import partial
 from typing import TYPE_CHECKING, TextIO
 
@@ -36,19 +38,78 @@ LOOP_TICK = 0.25
 LOOP_STALL = 1.0
 
 
+class _StallDump:
+    """
+    A thread that writes every stack to `stacks` once the loop has not
+    turned for `after` seconds, and once for each stall.
+
+    **A Python thread, not faulthandler's timer.** The timer's C thread
+    walks the frames of a main thread that keeps running, and on Python
+    3.14 that walk read a frame as it was freed: a server died of the
+    watch that was there to explain it. This thread reads the frames
+    under the GIL, so they hold still. The price: a stall inside one C
+    call that keeps the GIL is written once that call returns.
+    Lillecarl/pyterm#1150.
+    """
+
+    def __init__(self, stacks: TextIO, after: float) -> None:
+        self._stacks = stacks
+        self._after = after
+        self._turned = threading.Event()
+        self._stopped = False
+        self._thread = threading.Thread(target=self._watch, name="loop watch", daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def turned(self) -> None:
+        "The loop turned."
+        self._turned.set()
+
+    def stop(self) -> None:
+        self._stopped = True
+        self._turned.set()
+        self._thread.join()
+
+    def _watch(self) -> None:
+        while not self._stopped:
+            if not self._turned.wait(self._after):
+                self._write()
+                # One dump for each stall: the next waits for a turn.
+                self._turned.wait()
+            self._turned.clear()
+
+    def _write(self) -> None:
+        names = {thread.ident: thread.name for thread in threading.enumerate()}
+        parts = ["Stall (%gs)!\n" % (self._after,)]
+        for ident, frame in sys._current_frames().items():
+            if ident == threading.get_ident():
+                continue
+            parts.append("Thread 0x%x [%s] (most recent call last):\n" % (ident, names.get(ident, "?")))
+            parts.extend(traceback.format_stack(frame))
+            parts.append("\n")
+        try:
+            self._stacks.write("".join(parts))
+            self._stacks.flush()
+        except OSError, ValueError:
+            logger.exception("Writing the stacks of a stall failed.")
+
+
 async def watch_the_loop(tick: float = LOOP_TICK, stall: float = LOOP_STALL, stacks: TextIO | None = None) -> None:
     """
     Log each turn of the loop that held it for `stall` seconds or more.
 
-    With `stacks`, faulthandler's own thread writes every stack there
-    while the loop is still held: a log line after the stall cannot
-    say what held it. The C timer needs no GIL, so a stall inside one C
-    call is caught too. Lillecarl/pyterm#938.
+    With `stacks`, a thread writes every stack there while the loop is
+    still held: a log line after the stall cannot say what held it.
+    `_StallDump` says how. Lillecarl/pyterm#938.
     """
+    dump = None if stacks is None else _StallDump(stacks, tick + stall)
+    if dump is not None:
+        dump.start()
     try:
         while True:
-            if stacks is not None:
-                faulthandler.dump_traceback_later(tick + stall, file=stacks)
+            if dump is not None:
+                dump.turned()
             before = time.monotonic()
             await anyio.sleep(tick)
             late = time.monotonic() - before - tick
@@ -58,8 +119,8 @@ async def watch_the_loop(tick: float = LOOP_TICK, stall: float = LOOP_STALL, sta
                 else:
                     logger.warning("The loop stood still %.2fs.", late)
     finally:
-        if stacks is not None:
-            faulthandler.cancel_dump_traceback_later()
+        if dump is not None:
+            dump.stop()
 
 
 #: How often the windows are checked for output and for quiet, in
