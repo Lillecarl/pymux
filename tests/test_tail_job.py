@@ -11,6 +11,7 @@ fresh job the same way, and a zero timeout answers with the id.
 
 from __future__ import annotations
 
+import anyio
 import pytest
 from fairclock import anyio as fair_anyio
 from libpymux.agentic import CallerContext
@@ -221,6 +222,17 @@ async def test_a_followed_job_answers_its_output_as_written():
         )
         assert code == 0
         assert "\n".join(said) == "ab\nc\nd"
+
+
+async def test_a_tail_that_starts_mid_line_answers_the_line_whole():
+    # The replay ends in a line still being written; the follow writes
+    # the rest of it.
+    async with create_session() as (pymux, state):
+        await run_as(pymux, state, "run-job --tag part -- sh -c 'printf a; sleep 1; echo b'")
+        await anyio.sleep(0.3)
+        said, errors, code = await _tail(pymux, state, "tail --tag part --timeout 10")
+        assert code == 0
+        assert "\n".join(said) == "ab"
 
 
 async def test_run_with_timeout_leaves_a_slow_job_running():
