@@ -79,9 +79,15 @@ async def server(tmp_path):
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     ) as process:
+        # A connect, not the file: the bind names the path a moment before
+        # the listen, and a gate at a load average of 50 called in between.
         with anyio.fail_after(20):
-            while not os.path.exists(sock):
-                await anyio.sleep(0.05)
+            while True:
+                try:
+                    await (await anyio.connect_unix(sock)).aclose()
+                    break
+                except OSError:
+                    await anyio.sleep(0.05)
         found = Server(sock)
         try:
             yield found
