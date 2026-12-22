@@ -13,6 +13,7 @@ import json
 import re
 from pathlib import Path
 
+import libpymux
 import pydantic
 import pymux_mcp.api
 import pytest
@@ -135,6 +136,8 @@ class CommandRecorder:
     "A server that keeps each command line and the pane it came from."
 
     socket_path = "/run/pymux/default"
+    environment = None
+    caller_pane = Server.caller_pane
 
     def __init__(self):
         self.asked = []
@@ -206,6 +209,47 @@ async def test_a_send_with_a_wait_arms_it_on_the_last_key():
 async def test_a_send_with_a_wait_and_nothing_to_send_is_refused():
     with pytest.raises(ValueError, match="needs something to send"):
         await OPERATIONS.call(RecordingServer([]), "pane.send", {"pane": "%5", "wait": {"exit": True, "timeout": 5}})
+
+
+class CmdRecorder(Server):
+    "A real libpymux server whose commands are kept, with no socket."
+
+    def __init__(self):
+        super().__init__("/run/pymux/default")
+        self.asked = []
+
+    async def cmd(self, command, pane_id=None, check=True):
+        self.asked.append((list(command), pane_id))
+        return CommandResult("", "", 0)
+
+
+@pytest.mark.parametrize(("enclosing", "pane"), [("/run/pymux/default,7", "%7"), ("", None)])
+async def test_a_window_with_no_session_named_goes_where_the_server_puts_it(monkeypatch, enclosing, pane):
+    """
+    No `-t`: the server picks the session of the agent's pane, or the one
+    a person looked at last, so a pymux-mcp that runs for weeks follows
+    the server it talks to now. Lillecarl/pyterm#1061.
+    """
+    monkeypatch.setenv("PYMUX", enclosing)
+    server = CmdRecorder()
+    with pytest.raises(LookupError, match="new-window answered nothing"):
+        await OPERATIONS.call(server, "window.new", {"name": "x"})
+    ((command, sent),) = server.asked
+    assert (command[0], "-t" in command, sent) == ("new-window", False, pane)
+
+
+async def test_a_window_in_a_session_named_goes_there(monkeypatch):
+    monkeypatch.setenv("PYMUX", "")
+    server = CmdRecorder()
+
+    async def named(name):
+        return libpymux.Session(server, {"session_id": "$1", "session_name": name})
+
+    monkeypatch.setattr(server, "session_named", named)
+    with pytest.raises(LookupError):
+        await OPERATIONS.call(server, "window.new", {"session": "work"})
+    ((command, _sent),) = server.asked
+    assert command[:3] == ["new-window", "-t", "work:"]
 
 
 def test_the_openapi_document_has_one_path_per_operation():

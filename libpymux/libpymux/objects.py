@@ -540,6 +540,13 @@ class Server:
         server = cls(socket_path)
         return server, Pane(server, {"pane_id": "%" + number})
 
+    def caller_pane(self) -> str | None:
+        "The pane the caller runs in (`%7`), as its `$PYMUX` says, when that pane is one of this server's."
+        enclosing = Server.enclosing(self.environment)
+        if enclosing is None or enclosing[0].socket_path != self.socket_path:
+            return None
+        return enclosing[1].id
+
     @classmethod
     async def list(cls) -> builtins.list[Server]:
         """
@@ -582,12 +589,13 @@ class Server:
             command, pane_id=number, check=check, environment=self.environment, cwd=self.cwd
         )
 
-    async def run[T](self, operation: Operation[T]) -> T:
-        "Run one operation of `operations.py`."
-        return await drive(operation, self._ask)
+    async def run[T](self, operation: Operation[T], pane_id: str | None = None) -> T:
+        "Run one operation of `operations.py`, as typed in the pane `pane_id` when one is named."
 
-    async def _ask(self, ask: Ask) -> CommandResult:
-        return await self.cmd(ask.arguments, check=ask.check)
+        async def ask(one: Ask) -> CommandResult:
+            return await self.cmd(one.arguments, pane_id=pane_id, check=one.check)
+
+        return await drive(operation, ask)
 
     def _window(self, row: Row | None) -> Window | None:
         return None if row is None else Window(self, row)
@@ -656,6 +664,29 @@ class Server:
         if not found:
             raise LookupError("the server has no session")
         return found[0]
+
+    async def new_window(
+        self,
+        caller: str | None,
+        command: str | None = None,
+        name: str | None = None,
+        start_directory: str | None = None,
+        select: bool = True,
+        tags: Mapping[str, str | None] | None = None,
+    ) -> Window | None:
+        """
+        Make a window where the server puts one for the pane `caller`
+        (`%7`): in that pane's session. With None, in the session a
+        person looked at last.
+
+        The server picks, not this library, so a caller that lives long
+        follows the server it talks to now. Lillecarl/pyterm#1061.
+        """
+        return self._window(
+            await self.run(
+                operations.new_window(None, command, name, start_directory, select, tags or {}), pane_id=caller
+            )
+        )
 
     async def session_named(self, name: str) -> Session | None:
         "The session with this name, or None."

@@ -114,29 +114,14 @@ def job_json(job: Job) -> Json:
 # -- what there is ---------------------------------------------------------
 
 
-def _here(server: Server) -> str | None:
-    "The pane the agent runs in, when it is one of this server's."
-    enclosing = Server.enclosing()
-    if enclosing is None or enclosing[0].socket_path != server.socket_path:
-        return None
-    return enclosing[1].id
-
-
 async def _home(server: Server) -> Pane | None:
     "The pane the agent runs in, as the server has it now."
-    here = _here(server)
+    here = server.caller_pane()
     return None if here is None else await server.pane(here)
 
 
-async def _session(server: Server, name: str | None) -> Session:
-    "The session named; left out, the agent's own, else the oldest."
-    if name is None:
-        home = await _home(server)
-        if home is not None:
-            for session in await server.sessions():
-                if home.window_id in [window.id for window in await session.windows()]:
-                    return session
-        return await server.session()
+async def _session(server: Server, name: str) -> Session:
+    "The session named."
     found = await server.session_named(name)
     if found is None:
         raise LookupError("no session named %r" % (name,))
@@ -153,7 +138,7 @@ async def tree(server: Server) -> list[Json]:
     in, when it runs in one of this server's. `tags` are what `tag.set`
     put on each.
     """
-    here = _here(server)
+    here = server.caller_pane()
     tags = await server.tags()
     by_window: dict[str, list[Json]] = {}
     for pane in await server.panes():
@@ -196,7 +181,7 @@ async def command(server: Server, command: str) -> Json:
     `display-message -p '#{pane_current_path}'`. Answers what it wrote
     and its exit code, and never raises on a non-zero one.
     """
-    result = await server.cmd(command, pane_id=_here(server), check=False)
+    result = await server.cmd(command, pane_id=server.caller_pane(), check=False)
     return {"stdout": result.stdout, "stderr": result.stderr, "exit_code": result.exit_code}
 
 
@@ -207,7 +192,7 @@ async def command(server: Server, command: str) -> Json:
 NewTags = Annotated[Tags | None, Field(description="Tags to find it by later; null makes a bare key.")]
 
 #: What a `session` that may be left out says.
-SESSION_DEFAULT: Final = "The session's name; left out, the session of the agent's own pane, else the oldest."
+SESSION_DEFAULT: Final = "The session's name; left out, the session of the agent's own pane, else the one a person looked at last."
 
 
 @operation("session.new")
@@ -230,8 +215,15 @@ async def new_window(
     tags: NewTags = None,
 ) -> Json:
     "Make a window in a session, and answer it with its one pane."
-    found = await _session(server, session)
-    window = await found.new_window(command=command, name=name, start_directory=directory, select=select, tags=tags)
+    if session is None:
+        window = await server.new_window(
+            server.caller_pane(), command=command, name=name, start_directory=directory, select=select, tags=tags
+        )
+    else:
+        found = await _session(server, session)
+        window = await found.new_window(
+            command=command, name=name, start_directory=directory, select=select, tags=tags
+        )
     if window is None:
         raise LookupError("new-window answered nothing")
     return {**window_json(window), "tags": tags or {}, "panes": [pane_json(pane) for pane in await window.panes()]}

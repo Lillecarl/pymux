@@ -740,12 +740,16 @@ def _free_port() -> int:
 async def _in_a_window(
     server: Server, name: str, session: str | None, command: Sequence[str], tags: Mapping[str, str]
 ) -> Window:
-    found = await (server.session() if session is None else server.session_named(session))
-    if found is None:
-        raise LookupError("no session named %r" % (session,))
     # Not in front: the person looks when they choose to, and an agent
     # opening a browser must not take the screen they are working in.
-    window = await found.new_window(name="browser %s" % (name,), select=False, tags=tags)
+    if session is None:
+        # The server picks the session, from the agent's own pane.
+        window = await server.new_window(server.caller_pane(), name="browser %s" % (name,), select=False, tags=tags)
+    else:
+        found = await server.session_named(session)
+        if found is None:
+            raise LookupError("no session named %r" % (session,))
+        window = await found.new_window(name="browser %s" % (name,), select=False, tags=tags)
     if window is None:
         raise LookupError("new-window answered nothing")
     (pane,) = await window.panes()

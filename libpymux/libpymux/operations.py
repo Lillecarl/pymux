@@ -491,14 +491,15 @@ def kill_window(window_id: str) -> Operation[None]:
 
 
 def new_window(
-    session_name: str,
+    session_name: str | None,
     command: str | None,
     name: str | None,
     start_directory: str | None,
     select: bool,
     tags: Mapping[str, str | None],
 ) -> Operation[Row | None]:
-    arguments = ["new-window", "-t", "%s:" % (session_name,)]
+    "A window in the session named, or with None, in the one the server picks for the caller."
+    arguments = ["new-window"] if session_name is None else ["new-window", "-t", "%s:" % (session_name,)]
     if name is not None:
         arguments += ["-n", name]
     if start_directory is not None:
