@@ -220,6 +220,11 @@ let
   # `PYMUX_BROWSERS_TESTS=qutebrowser nix build --file . checks.pymux-browsers`.
   browsersTests = builtins.getEnv "PYMUX_BROWSERS_TESTS";
 
+  # A pytest `-k` expression for the audio suite. A red run of it is kept
+  # until an input changes, and this is one: `not nothing` runs all of it
+  # again. Lillecarl/pyterm#1154.
+  audioTests = builtins.getEnv "PYMUX_AUDIO_TESTS";
+
   # A pytest `-k` expression for the openssh suite, for instance
   # `PYMUX_OPENSSH_TESTS=narrows nix build --file . checks.pymux-openssh`.
   # Several builds at once with expressions that pick the same test,
@@ -855,7 +860,9 @@ in
       ''
         # What the microphone test recorded lands beside the log.
         export PYMUX_AUDIO_OUT="$out"
-        python -m pytest -q -p no:cacheprovider -o faulthandler_timeout=60 tests/test_audio.py
+        python -m pytest -q -p no:cacheprovider -o faulthandler_timeout=60 \
+          ${lib.optionalString (audioTests != "") "-k ${lib.escapeShellArg audioTests}"} \
+          tests/test_audio.py
       '';
 
   # The types of pymux, held by a static checker rather than by a run.
