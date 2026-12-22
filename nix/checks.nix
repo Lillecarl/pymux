@@ -825,12 +825,12 @@ in
         # The build sandbox has no room for Firefox's content sandbox; a
         # job a test starts inherits this.
         export MOZ_DISABLE_CONTENT_SANDBOX=1
-        # A whole run of 51 tests takes 250 to 290 s; a hang ends here
-        # rather than holding the gate for ever. A gate on a loaded
-        # dynhetz reached 50 of them at 360 s, still going, so twice a
-        # run. `faulthandler_timeout` catches one test that hangs.
-        # Lillecarl/pyterm#1000.
-        timeout --signal=INT --kill-after=10 600 \
+        # A hang ends here rather than holding the gate for ever;
+        # `faulthandler_timeout` catches one test that hangs. A whole run
+        # of 69 tests takes 326 s on a quiet dynhetz. At a load average of
+        # 34 a run reached 67 of them at 600 s, still passing, and a gate
+        # reached 68: so nearly three times a quiet run. Lillecarl/pyterm#1000.
+        timeout --signal=INT --kill-after=10 900 \
           ${waylandTestEnv}/bin/python -m pytest -q -p no:cacheprovider \
           -o faulthandler_timeout=120 \
           ${lib.optionalString (browsersTests != "") "-k ${lib.escapeShellArg browsersTests}"} \
