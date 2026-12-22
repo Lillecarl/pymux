@@ -822,7 +822,11 @@ def _new_session(
     pid = daemonize()
     if pid > 0:
         # This is the daemon. Run the server until all panes are gone.
-        mux.serving.run_server()
+        # The first window opens when a client first connects, under its
+        # application, so the pane is focused where it is looked at. A
+        # detached start may have no client ever: the server opens it,
+        # as tmux does, and the command does not wait for it.
+        mux.serving.run_server(None if attach else mux.startup)
         return 0
 
     # Wait for the server to come up.

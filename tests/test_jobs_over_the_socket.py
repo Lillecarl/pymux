@@ -78,6 +78,36 @@ def server(tmp_path):
         )
 
 
+def test_a_detached_session_runs_its_program_with_nobody_connected(tmp_path):
+    """
+    `new-session -d` runs its program at once, as tmux does. The first
+    window opens when something first connects, and the detached start
+    sent nothing: the program waited for a client that may never come.
+    """
+    sock_path = tmp_path / "alone.sock"
+    ran = tmp_path / "ran"
+    started = subprocess.run(
+        [sys.executable, "-m", "pymux", "-S", str(sock_path), "new-session", "-d", "touch %s && sleep 60" % ran],
+        capture_output=True,
+        timeout=CLI_TIMEOUT,
+        check=False,
+    )
+    assert started.returncode == 0, started.stderr.decode()
+    try:
+        # Nothing touches the socket here: a command would open the window.
+        deadline = Deadline(10, pids_naming(str(tmp_path)))
+        while not ran.exists() and not deadline.passed():
+            time.sleep(0.05)
+        assert ran.exists(), "the program had not run in %s" % (deadline,)
+    finally:
+        subprocess.run(
+            [sys.executable, "-m", "pymux", "-S", str(sock_path), "kill-server"],
+            capture_output=True,
+            timeout=CLI_TIMEOUT,
+            check=False,
+        )
+
+
 def cli(sock_path, *args, env=None, cwd=None):
     """
     One detached command, as a real CLI process.

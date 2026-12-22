@@ -299,13 +299,14 @@ class Serving:
 
         self.pymux.connections.append(connection)
 
-    def run_server(self, resumed: Callable[[], Awaitable[None]] | None = None):
+    def run_server(self, first: Callable[[], Awaitable[None]] | None = None):
         """
         Serve on the socket until the server stops.
 
-        `resumed` runs first inside `running()`: an upgrade's new build
-        loads its snapshot there (`pymux.core.upgrade.resume`). An exception
-        from it ends the server with a crash report, as any other does.
+        `first` runs first inside `running()`: an upgrade's new build
+        loads its snapshot there (`pymux.core.upgrade.resume`), and a
+        detached start opens its first window there. An exception from it
+        ends the server with a crash report, as any other does.
         """
 
         # Ignore keyboard. (When people run "pymux server" and press Ctrl-C.)
@@ -323,8 +324,8 @@ class Serving:
                 # This server forks its programs, and an upgrade execs in
                 # place to keep them. Lillecarl/pyterm#738.
                 async with self.pymux.running():
-                    if resumed is not None:
-                        await resumed()
+                    if first is not None:
+                        await first()
                     with freeze_what_started():
                         await self.pymux.done.wait()
             finally:

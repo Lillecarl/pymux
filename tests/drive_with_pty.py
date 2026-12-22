@@ -1953,8 +1953,10 @@ def check_cursor_of_drawing_pane(tmp):
     # One cell, and it really changes: a frame that changes nothing is
     # written no longer, so a pane that draws the same character would
     # make the client say nothing at all. That is the check below this
-    # one. Lillecarl/pyterm#119.
+    # one. Lillecarl/pyterm#119. It waits for a key, as that one does: the
+    # client has to know the terminal holds frames back before the pane draws.
     program.write_text(
+        "read go\n"
         "printf '\\033[2J\\033[H'\n"
         "printf ANIMATING\n"
         "i=0\n"
@@ -1973,6 +1975,7 @@ def check_cursor_of_drawing_pane(tmp):
         # A terminal that holds a frame back says so.
         terminal.write(b"\x1b[?2026;2$y")
         terminal.write(b"\x1b[?62;1;6c")
+        terminal.write(b"\r")
         terminal.wait_for(b"ANIMATING")
 
         mark = terminal.mark()
@@ -2171,8 +2174,12 @@ def check_pane_that_changes_nothing(tmp):
     config.write_text("set-client-option full-screen on\nset-option status-interval 1\n")
 
     program = tmp / "still.sh"
-    # The same character in the same cell, over and over.
+    # The same character in the same cell, over and over. It waits for a
+    # key first: `new-session -d` starts it before the client attaches,
+    # and the client's own full frames after its queries are answered
+    # are changes, not the quiet this judges.
     program.write_text(
+        "read go\n"
         "printf '\\033[2J\\033[H'\n"
         "printf STILL\n"
         "i=0\n"
@@ -2184,6 +2191,7 @@ def check_pane_that_changes_nothing(tmp):
     try:
         terminal.wait_for_queries()
         terminal.write(b"\x1b[?62;1;6c")
+        terminal.write(b"\r")
         terminal.wait_for(b"STILL")
         # The "x" of the first turn is a change, and the ones after it
         # are not. This waits for that first one to be drawn.
