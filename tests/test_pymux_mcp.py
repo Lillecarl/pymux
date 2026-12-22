@@ -26,7 +26,7 @@ from pymux_mcp import browser
 from pymux_mcp.api import OPERATIONS, Png
 from pymux_mcp.openapi import document
 from pymux_mcp.registry import UnknownOperation
-from pymux_mcp.server import build, render
+from pymux_mcp.server import build, installed, render, stale, with_note
 
 
 def test_the_skill_names_only_operations_that_exist():
@@ -250,6 +250,27 @@ async def test_a_window_in_a_session_named_goes_there(monkeypatch):
         await OPERATIONS.call(server, "window.new", {"session": "work"})
     ((command, _sent),) = server.asked
     assert command[:3] == ["new-window", "-t", "work:"]
+
+
+def test_an_answer_says_when_a_newer_build_is_installed(monkeypatch, tmp_path):
+    "Lillecarl/pyterm#1061: a harness keeps this server for weeks."
+    for build_name in ("old", "new"):
+        (tmp_path / build_name).mkdir()
+        (tmp_path / build_name / "pymux-mcp").write_text("")
+        (tmp_path / build_name / "pymux-mcp").chmod(0o755)
+    on_path = tmp_path / "bin"
+    on_path.mkdir()
+    (on_path / "pymux-mcp").symlink_to(tmp_path / "old" / "pymux-mcp")
+    monkeypatch.setenv("PATH", str(on_path))
+    started = installed()
+    assert stale(started) is None
+    assert with_note("answer", stale(started)) == "answer"
+
+    (on_path / "pymux-mcp").unlink()
+    (on_path / "pymux-mcp").symlink_to(tmp_path / "new" / "pymux-mcp")
+    note = stale(started)
+    assert note is not None and "/mcp reconnect pymux" in note
+    assert [one.text for one in with_note("answer", note)] == ["answer", note]
 
 
 def test_the_openapi_document_has_one_path_per_operation():

@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import base64
 import json
+import os
+import shutil
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
@@ -26,7 +28,7 @@ from . import browser
 from .api import OPERATIONS, Png
 from .cdp import CDPError
 
-__all__ = ["build", "describe", "render"]
+__all__ = ["build", "describe", "installed", "render", "stale", "with_note"]
 
 INSTRUCTIONS = """\
 Drive the pymux terminal multiplexer: sessions, windows, panes, jobs
@@ -51,6 +53,42 @@ def render(result: Any) -> str | ImageContent | list[ImageContent | TextContent]
     if result is None:
         return "ok"
     return json.dumps(result, ensure_ascii=False)
+
+
+def installed() -> str | None:
+    "Where `pymux-mcp` on the PATH leads now, or None when it is not on it."
+    found = shutil.which("pymux-mcp")
+    return None if found is None else os.path.realpath(found)
+
+
+def stale(started: str | None) -> str | None:
+    """
+    What to tell the agent when the build on the PATH moved on since this
+    one started, or None.
+
+    A harness starts this once and keeps it for as long as its session
+    lives, which is weeks: a fix to this server reached no agent that
+    was already running, and nothing said so. Lillecarl/pyterm#1061.
+    """
+    now = installed()
+    if started is None or now is None or now == started:
+        return None
+    return (
+        "This pymux-mcp is an older build than the one installed now (%s). "
+        "Run `/mcp reconnect pymux` to use the new one." % (now,)
+    )
+
+
+def with_note(
+    answer: str | ImageContent | list[ImageContent | TextContent], note: str | None
+) -> str | ImageContent | list[ImageContent | TextContent]:
+    "The answer, with `note` after it as text of its own."
+    if note is None:
+        return answer
+    if isinstance(answer, list):
+        return [*answer, TextContent(type="text", text=note)]
+    first = TextContent(type="text", text=answer) if isinstance(answer, str) else answer
+    return [first, TextContent(type="text", text=note)]
 
 
 def describe(op: str | None = None) -> str:
@@ -82,15 +120,18 @@ def build(server_for: Callable[[], Awaitable[Server]]) -> MCPServer:
 
     # At INFO the SDK writes a line to stderr for every request.
     mcp = MCPServer("pymux", instructions=INSTRUCTIONS, log_level="WARNING", lifespan=collecting)
+    started = installed()
 
     async def pymux(
         op: str, args: dict[str, Any] | None = None
     ) -> str | ImageContent | list[ImageContent | TextContent]:
         "Run one pymux operation. `pymux_describe` lists them; start with `tree`."
         try:
-            return render(await OPERATIONS.call(await server_for(), op, args or {}))
+            answer = render(await OPERATIONS.call(await server_for(), op, args or {}))
         except _ANSWERABLE as error:
-            raise ToolError(str(error)) from error
+            note = stale(started)
+            raise ToolError(str(error) if note is None else "%s\n%s" % (error, note)) from error
+        return with_note(answer, stale(started))
 
     async def pymux_describe(op: str | None = None) -> str:
         "List pymux's operations, or answer one operation's arguments as JSON Schema."
