@@ -51,6 +51,7 @@ from ...options.tables import (
     NotificationRow,
     PaneRow,
     PaneTagRow,
+    PaneUserOptionRow,
     PaneUserVarRow,
     ProgramRow,
     Row,
@@ -64,6 +65,7 @@ from ...options.tables import (
     SessionOptionRow,
     SessionRow,
     SessionTagRow,
+    SessionUserOptionRow,
     SetByHandRow,
     SplitRow,
     SplitWeightRow,
@@ -74,6 +76,7 @@ from ...options.tables import (
     WindowOptionRow,
     WindowRow,
     WindowTagRow,
+    WindowUserOptionRow,
     insert,
 )
 from ...options.window_options import WindowOptions
@@ -484,6 +487,8 @@ def session_rows(session: Session, position: int) -> Iterator[Row]:
         yield SessionEnvironmentRow(session.session_id, name, value)
     for key, value in sorted(session.tags.items()):
         yield SessionTagRow(session.session_id, key, value)
+    for name, value in sorted(session.user_options.items()):
+        yield SessionUserOptionRow(session.session_id, name, value)
     if own := session.options.own():
         yield SessionOptionRow(session.session_id, **_stored_options(SessionOptions, own))
     for linked, windows in ((True, arrangement.windows), (False, arrangement._unlinked_windows)):
@@ -524,6 +529,8 @@ def _window_rows(session: Session, window: Window, linked: bool, place: int) -> 
     yield WindowOptionRow(window.window_id, **_stored_options(WindowOptions, values_of(window.options)))
     for key, value in sorted(window.tags.items()):
         yield WindowTagRow(window.window_id, key, value)
+    for name, value in sorted(window.user_options.items()):
+        yield WindowUserOptionRow(window.window_id, name, value)
     for (kind, id), width in sorted(window.column_widths.items()):
         yield ColumnWidthRow(window.window_id, kind, id, width)
     yield from _split_rows(window, window.root, None, None)
@@ -572,6 +579,8 @@ def _pane_rows(pane: Pane, window: Window | None, parent: Split | None, place: i
         yield PaneUserVarRow(pane.pane_id, name, value)
     for key, value in sorted(pane.tags.items()):
         yield PaneTagRow(pane.pane_id, key, value)
+    for name, value in sorted(pane.user_options.items()):
+        yield PaneUserOptionRow(pane.pane_id, name, value)
 
 
 def _title_of(pane: Pane) -> str | None:

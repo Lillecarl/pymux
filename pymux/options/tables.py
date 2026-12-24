@@ -300,6 +300,17 @@ class SessionTagRow:
 
 
 @dataclass(frozen=True, slots=True)
+class SessionUserOptionRow:
+    "A user option, `@name`, of one session's own. Lillecarl/pyterm#1038."
+
+    TABLE: ClassVar[str] = "session_user_options"
+    KEY: ClassVar[tuple[str, ...]] = ("session_id", "name")
+    session_id: int = field(metadata=column(references="sessions(session_id)"))
+    name: str
+    value: str
+
+
+@dataclass(frozen=True, slots=True)
 class WindowRow:
     TABLE: ClassVar[str] = "windows"
     KEY: ClassVar[tuple[str, ...]] = ("window_id",)
@@ -335,6 +346,17 @@ class WindowTagRow:
     window_id: int = field(metadata=column(references="windows(window_id)"))
     key: str
     value: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class WindowUserOptionRow:
+    "A user option, `@name`, of one window's own. Lillecarl/pyterm#1038."
+
+    TABLE: ClassVar[str] = "window_user_options"
+    KEY: ClassVar[tuple[str, ...]] = ("window_id", "name")
+    window_id: int = field(metadata=column(references="windows(window_id)"))
+    name: str
+    value: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -390,6 +412,17 @@ class PaneTagRow:
     pane_id: int = field(metadata=column(references="panes(pane_id)"))
     key: str
     value: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class PaneUserOptionRow:
+    "A user option, `@name`, of one pane's own. Lillecarl/pyterm#1038."
+
+    TABLE: ClassVar[str] = "pane_user_options"
+    KEY: ClassVar[tuple[str, ...]] = ("pane_id", "name")
+    pane_id: int = field(metadata=column(references="panes(pane_id)"))
+    name: str
+    value: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -731,15 +764,18 @@ ROWS = (
     SessionRow,
     SessionEnvironmentRow,
     SessionTagRow,
+    SessionUserOptionRow,
     SessionOptionRow,
     WindowDefaultRow,
     WindowRow,
     WindowOptionRow,
     WindowTagRow,
+    WindowUserOptionRow,
     SplitRow,
     PaneRow,
     PaneUserVarRow,
     PaneTagRow,
+    PaneUserOptionRow,
     ViewerRow,
     SplitWeightRow,
     ColumnWidthRow,

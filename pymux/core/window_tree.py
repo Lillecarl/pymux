@@ -96,6 +96,7 @@ class Window:
         "_silence_armed": Keep.DROPPED,
         "seen_at": Keep.DROPPED,  # the marks it qualifies are saved
         "tags": Keep.SAVED,
+        "user_options": Keep.SAVED,
         # The next tree sets it again.
         "tree": Keep.DROPPED,
     }
@@ -121,6 +122,8 @@ class Window:
         self.previous_selected_layout: LayoutTypes | None = None
         #: What a caller said about this window, with `set-tag -w`.
         self.tags: Tags = {}
+        #: Its own user options, `@name`: `pymux.options.user_options`.
+        self.user_options: dict[str, str] = {}
 
         self.options = WindowOptions()
         self.options.owner = self

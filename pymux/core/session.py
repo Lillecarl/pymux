@@ -116,6 +116,7 @@ class Session:
         "arrangement": Keep.SAVED,
         "environment": Keep.SAVED,
         "tags": Keep.SAVED,
+        "user_options": Keep.SAVED,
         "default_size": Keep.SAVED,
         "overlay_pane": Keep.SAVED,
         "overlay_title": Keep.SAVED,
@@ -151,6 +152,8 @@ class Session:
 
         #: What a caller said about this session, with `set-tag -s`.
         self.tags: Tags = {}
+        #: Its own user options, `@name`: `pymux.options.user_options`.
+        self.user_options: dict[str, str] = {}
 
         #: The overlay pane: a pane that floats in the middle of the
         #: screen over the layout, like the popup of tmux. It belongs

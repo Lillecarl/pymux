@@ -45,6 +45,7 @@ class Pane:
         "notice": Keep.DROPPED,
         "user_vars": Keep.SAVED,
         "tags": Keep.SAVED,
+        "user_options": Keep.SAVED,
         "current_directory": Keep.SAVED,
         "current_host": Keep.SAVED,
         "current_user": Keep.SAVED,
@@ -134,6 +135,8 @@ class Pane:
 
         #: What a caller said about this pane, with `set-tag`.
         self.tags: Tags = {}
+        #: Its own user options, `@name`: `pymux.options.user_options`.
+        self.user_options: dict[str, str] = {}
 
         #: The shell integration zone the program stands in, from
         #: "OSC 133": "A" a prompt, "B" a command, "C" its output.

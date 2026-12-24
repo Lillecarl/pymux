@@ -11,6 +11,8 @@ from __future__ import annotations
 from test_a_server_mirrors_a_server import the_probe_does_not_leave_this_machine, two_servers, until
 from test_lists_through_a_peer import answered, linked
 
+from pymux.options.options import Scope
+
 __all__ = ["the_probe_does_not_leave_this_machine", "two_servers"]
 
 
@@ -43,6 +45,22 @@ async def test_a_session_named_on_the_command_goes_to_its_owner(two_servers):
 
     await answered(peer, client, "set-option -t %s remain-on-exit on" % (mirrored(peer).name,))
     assert theirs.options.own() == {"remain_on_exit": True}
+
+
+async def test_a_mirror_takes_no_user_option_of_its_own(two_servers):
+    "The tree carries no `@name`, so one set on a mirror would be this server's alone. Lillecarl/pyterm#1038."
+    owner, peer, client = two_servers
+    await linked(owner, peer, client, on_the_mirror=True)
+    (theirs,) = owner.sessions
+
+    for line in ("set-option @x here", "set-window-option @x here", "set-option -p @x here"):
+        await answered(peer, client, line)
+        assert "A mirror's options are its owner's" in peer.message_log[-1]
+    assert mirrored(peer).user_options == {}
+    assert theirs.user_options == {}
+
+    await answered(peer, client, "set-option -g @x here")
+    assert peer.user_options[Scope.SESSION] == {"@x": "here"}
 
 
 async def test_a_default_set_here_stays_here_and_fills_what_the_owner_left(two_servers):

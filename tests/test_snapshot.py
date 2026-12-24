@@ -241,6 +241,8 @@ def _vary_what_no_command_reaches(pymux, client_state) -> None:
     pane.tags = {"agent": "a1", "bare": None, "empty": ""}
     strip.panes[0].user_vars = {"badge": "off"}
     strip.panes[0].tags = {"agent": "a2"}
+    pane.user_options = {"@attn": "1", "@role": "build"}
+    strip.panes[0].user_options = {"@attn": "0"}
     strip.panes[0].screen.mark_row(RowMark.PROMPT | RowMark.OUTPUT)
 
     stacked.zoom = True
@@ -268,6 +270,8 @@ def _vary_what_no_command_reaches(pymux, client_state) -> None:
     stacked.activity = stacked.silence = stacked.notified = True
     stacked.tags = {"role": "logs"}
     strip.tags = {"role": "build", "bare": None}
+    stacked.user_options = {"@theme": "dark"}
+    strip.user_options = {"@theme": "light", "@pinned": "yes"}
     strip.set_column_width(strip.root[0], 0.75)
     strip.set_column_width(strip.root[1], 0.5)
     strip.root.set_weight(strip.root[1], 2)
@@ -278,6 +282,8 @@ def _vary_what_no_command_reaches(pymux, client_state) -> None:
     second.environment["ONLY"] = "there"
     first.tags = {"owner": "person"}
     second.tags = {"owner": "agent", "bare": None}
+    first.user_options = {"@flavour": "mocha"}
+    second.user_options = {"@flavour": "latte", "@plugin": "tpm"}
     second.arrangement.base_index = 0
     second.arrangement.renumber_windows = True
     first.options.status_right = "first's own"

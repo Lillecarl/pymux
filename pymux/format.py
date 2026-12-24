@@ -285,7 +285,7 @@ def _expand_variable(context: FormatContext, content: str) -> str:
         return "1" if same == equal else "0"
 
     if user_options.is_user_option(content):
-        return user_options.find(context.pymux, content) or ""
+        return user_options.find(context.pymux, content, context.session, context.window, context.pane) or ""
 
     handler = tmux_variables.get(content)
     if handler is None:

@@ -1,19 +1,20 @@
 from __future__ import annotations
 
 import argparse
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, NamedTuple, cast
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable
 
     from pymux.core.main import Pymux
-    from pymux.core.session import OwnOptions
+    from pymux.core.pane import Pane
+    from pymux.core.session import OwnOptions, Session
     from pymux.core.window_tree import Window
     from pymux.options.options import Holder
 
 
 from pymux.commands import CommandException, CommandParser, CommandScope, Target, add_command, add_target
-from pymux.commands.common import answer, find_window, option_as_written, session_of_target
+from pymux.commands.common import answer, find_window, option_as_written, session_of_target, the_pane, the_window
 from pymux.mirror.forward import to_the_owner
 from pymux.options import user_options
 from pymux.options.options import FieldOption, Option, Scope, SetOptionError, a_file_speaks
@@ -65,6 +66,53 @@ def session_holder(pymux: Pymux, args: argparse.Namespace) -> OwnOptions | Pymux
     if wanted is None and a_file_speaks(pymux):
         return pymux
     return session_of_target(pymux, wanted).options
+
+
+class UserOptionTarget(NamedTuple):
+    "What a command names for `@name`: the holder, and the session, window and pane it reads beside."
+
+    holder: user_options.Holder
+    session: Session | None = None
+    window: Window | None = None
+    pane: Pane | None = None
+
+
+def user_option_target(pymux: Pymux, args: argparse.Namespace, command_scope: Scope, writing: bool) -> UserOptionTarget:
+    """
+    What `@name` names: tmux's `options_scope_from_flags`.
+
+    `-s` is the server's. `-p` is a pane's own, `-w` or a window command
+    a window's, and anything else a session's; `-g` names the windows' or
+    the sessions' global instead. `-t` names the pane, the window or the
+    session, and without it the caller's.
+
+    A configuration file writes the globals, `-g` or not, as it does for
+    every other option, and it has no pane to name. A mirror takes no
+    value of its own: `user_options.mirrored` says why.
+    """
+    if getattr(args, "s", False):
+        return UserOptionTarget(Scope.SERVER)
+    a_pane = getattr(args, "p", False)
+    a_window = command_scope is Scope.WINDOW or getattr(args, "w", False)
+    a_file = writing and a_file_speaks(pymux)
+    if a_pane and a_file:
+        raise CommandException("A configuration file sets the globals, and a pane has none: set -p in a hook")
+    if not a_pane and (getattr(args, "g", 0) or a_file):
+        return UserOptionTarget(Scope.WINDOW if a_window else Scope.SESSION)
+    named = getattr(args, "target_window", None) or getattr(args, "target_session", None)
+    if a_pane:
+        pane = the_pane(pymux, named)
+        place = pymux.place_of_pane_id(pane.pane_id)
+        target = UserOptionTarget(pane, place.session if place else None, place.window if place else None, pane)
+    elif a_window:
+        window = the_window(pymux, named)
+        target = UserOptionTarget(window, pymux.session_of_window(window), window)
+    else:
+        session = session_of_target(pymux, named)
+        target = UserOptionTarget(session, session)
+    if writing and user_options.mirrored(target.session, target.window, target.pane):
+        raise CommandException("A mirror's options are its owner's: set @name there, or the global with -g")
+    return target
 
 
 def _not_here(pymux: Pymux, name: str, scope: Scope) -> str:
@@ -223,15 +271,13 @@ def _set_user_option(
 ) -> None:
     """
     `@name`: a string pymux keeps and gives no meaning, as tmux does.
-    `-a` on one that is not set sets it. Lillecarl/pyterm#1032.
+    `-a` on one that is not set sets it. Lillecarl/pyterm#1032,
+    Lillecarl/pyterm#1038.
     """
     if command_scope is Scope.CLIENT:
-        raise CommandException("A user option belongs to the server, a session or a window: use set-option")
-    try:
-        scope = user_options.scope_of(pymux, args, command_scope)
-    except ValueError as error:
-        raise CommandException(str(error)) from None
-    values = pymux.user_options[scope]
+        raise CommandException("A user option belongs to the server, a session, a window or a pane: use set-option")
+    holder = user_option_target(pymux, args, command_scope, writing=value is not None or args.unset).holder
+    values = user_options.values_of(pymux, holder)
     if args.unset:
         values.pop(name, None)
     elif value is None:
@@ -241,7 +287,7 @@ def _set_user_option(
         return
     else:
         values[name] = values.get(name, "") + value if getattr(args, "a", False) else value
-    user_options.mark(pymux, scope, name)
+    user_options.mark(pymux, holder, name)
     pymux.invalidate()
 
 
@@ -306,7 +352,7 @@ def register(subparsers: argparse._SubParsersAction[CommandParser]):
     parser.add_argument(
         "-w", dest="w", action="store_true", help="A window option, as in tmux; the option's name says that too."
     )
-    parser.add_argument("-p", dest="p", action="store_true", help="A pane's own value, as in tmux; pymux keeps none.")
+    parser.add_argument("-p", dest="p", action="store_true", help="A pane's own value of a user option, @name.")
     parser.add_argument("-q", dest="q", action="store_true", help="No error for an option pymux does not have.")
     add_target(parser, "-t", kind=Target.SESSION, dest="target_session", help="The session whose own value this is.")
     parser.add_argument("option", metavar="<option>")

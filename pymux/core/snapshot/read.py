@@ -54,6 +54,7 @@ from ...options.tables import (
     NotificationRow,
     PaneRow,
     PaneTagRow,
+    PaneUserOptionRow,
     PaneUserVarRow,
     PeerCopyRow,
     PeerPlaceRow,
@@ -68,6 +69,7 @@ from ...options.tables import (
     SessionOptionRow,
     SessionRow,
     SessionTagRow,
+    SessionUserOptionRow,
     SetByHandRow,
     SplitRow,
     SplitWeightRow,
@@ -80,6 +82,7 @@ from ...options.tables import (
     WindowProgramRow,
     WindowRow,
     WindowTagRow,
+    WindowUserOptionRow,
     missing_from,
     select,
 )
@@ -475,6 +478,9 @@ def _read(pymux: Pymux, db: apsw.Connection, takeover: Takeover) -> int | None:
         pane.bell = bool(row.bell)
         pane.user_vars = {var.name: var.value for var in select(db, PaneUserVarRow, "WHERE pane_id = ?", pane.pane_id)}
         pane.tags = {tag.key: tag.value for tag in select(db, PaneTagRow, "WHERE pane_id = ?", pane.pane_id)}
+        pane.user_options = {
+            own.name: own.value for own in select(db, PaneUserOptionRow, "WHERE pane_id = ?", pane.pane_id)
+        }
         panes[pane.pane_id] = pane
         pymux.panes_by_id[pane.pane_id] = pane
         return pane
@@ -518,6 +524,9 @@ def _read(pymux: Pymux, db: apsw.Connection, takeover: Takeover) -> int | None:
         session.tags = {
             tag.key: tag.value for tag in select(db, SessionTagRow, "WHERE session_id = ?", session.session_id)
         }
+        session.user_options = {
+            own.name: own.value for own in select(db, SessionUserOptionRow, "WHERE session_id = ?", session.session_id)
+        }
         for own in select(db, SessionOptionRow, "WHERE session_id = ?", session.session_id):
             for attribute, value in loaded_options(SessionOptions, own).items():
                 setattr(session.options, attribute, value)
@@ -531,6 +540,9 @@ def _read(pymux: Pymux, db: apsw.Connection, takeover: Takeover) -> int | None:
             window.chosen_name = window_row.window_name
             window.tags = {
                 tag.key: tag.value for tag in select(db, WindowTagRow, "WHERE window_id = ?", window.window_id)
+            }
+            window.user_options = {
+                own.name: own.value for own in select(db, WindowUserOptionRow, "WHERE window_id = ?", window.window_id)
             }
             (root_row,) = select(db, SplitRow, "WHERE split_id = ?", window_row.root_split_id)
             window.root = split_of(root_row)  # type: ignore[assignment]

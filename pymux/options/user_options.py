@@ -3,81 +3,106 @@ tmux's user options: any name that starts with `@`.
 
 tmux keeps one, gives it no meaning, and hands it back in `#{@name}`
 and `show-options @name`. Plugins and themes are configured this way:
-`@plugin`, `@continuum-restore`, `@catppuccin_flavour`. pymux keeps
-one value for the server, one for every session and one for every
-window: the globals of `set -s`, `set -g` and `setw -g`, which is
-every user option a configuration in `checks.pymux-tmux-corpus`
-writes. Lillecarl/pyterm#1032.
+`@plugin`, `@continuum-restore`, `@catppuccin_flavour`.
 
-A value for one session, window or pane is Lillecarl/pyterm#1038.
+pymux keeps them where tmux does: a global for the server, one for
+every session and one for every window (`set -s`, `set -g`,
+`setw -g`), Lillecarl/pyterm#1032, and a value of its own on one
+session, window or pane (`set @x`, `setw @x`, `set -p @x`),
+Lillecarl/pyterm#1038.
 """
 
 from __future__ import annotations
 
-import argparse
 from typing import TYPE_CHECKING
 
+from pymux.mirror.program import RemoteProgram
 from pymux.options.options import Scope, a_file_speaks
 
 if TYPE_CHECKING:
     from pymux.core.main import Pymux
+    from pymux.core.pane import Pane
+    from pymux.core.session import Session
+    from pymux.core.window_tree import Window
 
-__all__ = ["SCOPES", "find", "is_user_option", "mark", "read_scope", "scope_of"]
+__all__ = ["SCOPES", "Holder", "find", "is_user_option", "mark", "mirrored", "values_of", "visible"]
 
-#: What holds a user option, in the order `format_find` (tmux's
-#: format.c) reads them, less the pane's and the window's own.
+#: The globals that hold a user option.
 SCOPES = (Scope.SERVER, Scope.WINDOW, Scope.SESSION)
+
+#: What a write or a read names: a global, or one session, window or pane.
+type Holder = Scope | Session | Window | Pane
 
 
 def is_user_option(name: str) -> bool:
     return name.startswith("@")
 
 
-def scope_of(pymux: Pymux, args: argparse.Namespace, command_scope: Scope) -> Scope:
+def mirrored(session: Session | None, window: Window | None, pane: Pane | None) -> bool:
     """
-    The global a write or a read names: tmux's `options_scope_from_flags`.
-
-    `-s` is the server's, `-w` or a window command the windows', and
-    anything else the sessions'. A configuration file writes the
-    globals, `-g` or not, as it does for every other option.
+    Whether any of these is a mirror of another server's. Its options
+    are the owner's, and the tree carries no user option, so a value of
+    its own here would be one nobody else sees.
     """
-    if getattr(args, "p", False):
-        raise _not_kept("pane")
-    if getattr(args, "s", False):
-        return Scope.SERVER
-    scope = Scope.WINDOW if command_scope is Scope.WINDOW or getattr(args, "w", False) else Scope.SESSION
-    if not getattr(args, "g", 0) and not a_file_speaks(pymux):
-        raise _not_kept(str(scope))
-    return scope
+    return (
+        (session is not None and session.remote is not None)
+        or (window is not None and window.tree is not None)
+        or (pane is not None and isinstance(pane.process, RemoteProgram))
+    )
 
 
-def read_scope(args: argparse.Namespace, command_scope: Scope) -> Scope:
-    "The global a read names. Without `-g` it is what a session or window inherits, which is the same."
-    if getattr(args, "s", False):
-        return Scope.SERVER
-    return Scope.WINDOW if command_scope is Scope.WINDOW else Scope.SESSION
+def values_of(pymux: Pymux, holder: Holder) -> dict[str, str]:
+    "The user options `holder` keeps itself."
+    if isinstance(holder, Scope):
+        return pymux.user_options[holder]
+    return holder.user_options
 
 
-def _not_kept(what: str) -> ValueError:
-    return ValueError("pymux keeps a user option for every %s alike, so it takes -g: Lillecarl/pyterm#1038" % (what,))
+def _chain(pymux: Pymux, session: Session | None, window: Window | None, pane: Pane | None) -> list[dict[str, str]]:
+    """
+    Where `#{@name}` looks, first first: `format_find` in tmux's
+    format.c takes the server's, the pane's, the window's, the windows'
+    global, the session's, then the sessions' global.
+    """
+    chain = [pymux.user_options[Scope.SERVER]]
+    if pane is not None:
+        chain.append(pane.user_options)
+    if window is not None:
+        chain.append(window.user_options)
+    chain.append(pymux.user_options[Scope.WINDOW])
+    if session is not None:
+        chain.append(session.user_options)
+    chain.append(pymux.user_options[Scope.SESSION])
+    return chain
 
 
-def find(pymux: Pymux, name: str) -> str | None:
-    "What `#{@name}` reads: the first scope that holds it."
-    for scope in SCOPES:
-        value = pymux.user_options[scope].get(name)
+def find(pymux: Pymux, name: str, session: Session | None, window: Window | None, pane: Pane | None) -> str | None:
+    "What `#{@name}` reads where these are."
+    for values in _chain(pymux, session, window, pane):
+        value = values.get(name)
         if value is not None:
             return value
     return None
 
 
-def mark(pymux: Pymux, scope: Scope, name: str) -> None:
+def visible(pymux: Pymux, session: Session | None, window: Window | None, pane: Pane | None) -> dict[str, str]:
+    "Every user option `#{@name}` reads where these are, by name."
+    seen: dict[str, str] = {}
+    for values in reversed(_chain(pymux, session, window, pane)):
+        seen.update(values)
+    return seen
+
+
+def mark(pymux: Pymux, holder: Holder, name: str) -> None:
     """
-    A value a person set survives an upgrade, and the file the new
-    server reads says every other. Lillecarl/pyterm#969.
+    A global a person set survives an upgrade, and the file the new
+    server reads says every other. Lillecarl/pyterm#969. A value of
+    one's own is always a person's, and the snapshot keeps it.
     """
+    if not isinstance(holder, Scope):
+        return
     marked = pymux.set_by_hand["user_options"]
-    key = "%s %s" % (scope, name)
+    key = "%s %s" % (holder, name)
     if a_file_speaks(pymux):
         marked.discard(key)
     else:

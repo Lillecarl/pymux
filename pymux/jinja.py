@@ -72,11 +72,7 @@ EXTRA_FACTS: dict[str, Callable[[FormatContext], object]] = {
     "window_tags": lambda context: dict(context.the_window().tags),
     "pane_tags": lambda context: dict(context.the_pane().tags),
     # tmux's `@name`, read in `#{@name}`'s order: `{{ user_options['@theme'] }}`.
-    "user_options": lambda context: {
-        name: value
-        for scope in reversed(user_options.SCOPES)
-        for name, value in context.pymux.user_options[scope].items()
-    },
+    "user_options": lambda context: user_options.visible(context.pymux, context.session, context.window, context.pane),
 }
 
 

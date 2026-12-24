@@ -22,6 +22,8 @@ from pymux.commands import CommandException
 from pymux.commands.show_client_options import show_client_options
 from pymux.commands.show_options import show_options
 from pymux.commands.show_window_options import show_window_options
+from pymux.keys.actions import Origin, started_by
+from pymux.options import user_options
 from pymux.options.options import (
     ALL_CLIENT_OPTIONS,
     ALL_OPTIONS,
@@ -268,15 +270,70 @@ async def test_a_user_option_is_kept_and_read_back():
                 show_options(pymux, argparse.Namespace(g=1, option="@plugin", target_session=None))
 
 
-async def test_a_user_option_has_one_value_for_every_session_window_and_pane():
-    "A value of one's own is Lillecarl/pyterm#1038, and the refusal says so."
+async def test_a_session_window_and_pane_keep_a_user_option_of_their_own():
+    """
+    `#{@name}` reads tmux's `format_find` order: the server's, the
+    pane's, the window's, the windows' global, the session's, the
+    sessions' global. Lillecarl/pyterm#1038.
+    """
+    async with create_session() as (pymux, state):
+        session = pymux.current_session
+        window = session.arrangement.get_active_window()
+        pane = window.active_pane
+
+        def read() -> str | None:
+            return user_options.find(pymux, "@x", session, window, pane)
+
+        with set_app(state.app):
+            pymux.handle_command("set-option -g @x sessions")
+            pymux.handle_command("set-option @x session")
+            pymux.handle_command("set-window-option -g @x windows")
+            pymux.handle_command("set-window-option @x window")
+            pymux.handle_command("set-option -p @x pane")
+            assert (session.user_options, window.user_options, pane.user_options) == (
+                {"@x": "session"},
+                {"@x": "window"},
+                {"@x": "pane"},
+            )
+            assert read() == "pane"
+
+            pymux.handle_command("set-option -pu @x")
+            assert read() == "window"
+            pymux.handle_command("set-window-option -u @x")
+            assert read() == "windows"
+            pymux.handle_command("set-window-option -gu @x")
+            assert read() == "session"
+            pymux.handle_command("set-option -s @x server")
+            assert read() == "server"
+
+
+async def test_show_options_reads_what_the_target_holds_itself():
+    "tmux's `show-options`: without -A, a user option the session does not hold itself is not there."
     async with create_session() as (pymux, state):
         with set_app(state.app):
-            pymux.handle_command("set-option @mine x")
-            assert "Lillecarl/pyterm#1038" in state.message
-            pymux.handle_command("set-option -p @mine x")
-            assert "every pane" in state.message
-            assert pymux.user_options[Scope.SESSION] == {}
+            pymux.handle_command("set-option -g @x global")
+            with pytest.raises(CommandException, match="Invalid option: @x"):
+                show_options(pymux, argparse.Namespace(g=0, option="@x", target_session=None))
+            pymux.handle_command("show-options -A @x")
+            assert state.message == "global"
+
+            pymux.handle_command("set-option -p @x mine")
+            pymux.handle_command("show-options -p @x")
+            assert state.message == "mine"
+            pymux.handle_command("show-window-options -g @x")
+            assert "Invalid option: @x" in state.message
+
+
+async def test_a_configuration_file_sets_the_global_and_names_no_pane():
+    "A file is read before there is a session to mean, so it writes the globals, as for every option."
+    async with create_session() as (pymux, state):
+        session = pymux.current_session
+        with set_app(state.app), started_by(Origin.CONFIG):
+            pymux.handle_command("set-option @x from-a-file")
+            pymux.handle_command("set-option -p @y from-a-file")
+        assert pymux.user_options[Scope.SESSION] == {"@x": "from-a-file"}
+        assert session.user_options == {}
+        assert "a pane has none" in state.message
 
 
 async def test_q_sets_quietly_past_an_option_pymux_does_not_have():
