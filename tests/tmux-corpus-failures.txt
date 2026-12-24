@@ -15,7 +15,6 @@ ShawnPana__smux.conf line 66: pymux: Invalid option: pane-border-style
 ShawnPana__smux.conf line 67: pymux: Invalid option: pane-active-border-style
 ShawnPana__smux.conf line 68: pymux: Invalid option: pane-border-lines
 ShawnPana__smux.conf line 69: pymux: Invalid option: pane-border-indicators
-ShawnPana__smux.conf line 70: pymux: Invalid option: allow-rename
 ShawnPana__smux.conf line 71: pymux: Invalid option: pane-border-format
 ShawnPana__smux.conf line 72: pymux: Expecting "on" or "off".
 ShawnPana__smux.conf line 76: pymux: Invalid option: status-style
@@ -58,7 +57,6 @@ edouard-lopez__tmux-config.conf line 33: pymux: IOError: [Errno 2] No such file 
 folke__dot.conf line 35: pymux: IOError: [Errno 2] No such file or directory: '$HOME/projects/tokyonight.nvim/extras/tmux/tokyonight_moon.tmux'
 folke__dot.conf line 39: pymux: Invalid option: terminal-overrides
 folke__dot.conf line 40: pymux: Invalid option: terminal-overrides
-hamvocke__dotfiles.conf line 36: pymux: Invalid option: allow-rename
 hamvocke__dotfiles.conf line 55: pymux: Invalid option: terminal-overrides
 hamvocke__dotfiles.conf line 72: pymux: Invalid option: clock-mode-colour
 hamvocke__dotfiles.conf line 73: pymux: Invalid option: mode-style
@@ -104,7 +102,6 @@ leslie255__magicTmux.conf line 52: pymux: Invalid option: status-fg
 leslie255__magicTmux.conf line 73: pymux: Invalid option: message-style
 leslie255__magicTmux.conf line 115: pymux: Invalid option: terminal-overrides
 mislav__dotfiles.conf line 46: pymux: Invalid option: terminal-overrides
-mislav__dotfiles.conf line 49: pymux: Invalid option: allow-rename
 mislav__dotfiles.conf line 52: pymux: Invalid option: status-fg
 mislav__dotfiles.conf line 53: pymux: Invalid option: status-bg
 nicknisi__dotfiles.conf line 8: pymux: Invalid option: terminal-features
@@ -131,7 +128,6 @@ omerxx__dotfiles.conf line 3: pymux: Invalid option: terminal-overrides
 omerxx__dotfiles.conf line 15: pymux: Invalid option: pane-active-border-style
 omerxx__dotfiles.conf line 16: pymux: Invalid option: pane-border-style
 samoshkin__tmux-config.conf line 41: pymux: syntax error
-shfshanyue__tmux-config.conf line 12: pymux: Invalid option: allow-rename
 shfshanyue__tmux-config.conf line 36: pymux: Invalid option: message-style
 shfshanyue__tmux-config.conf line 38: pymux: Invalid option: status-style
 shfshanyue__tmux-config.conf line 50: pymux: Invalid option: window-status-current-style

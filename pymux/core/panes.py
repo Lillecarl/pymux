@@ -21,6 +21,7 @@ from pyte.keep import Keep
 
 from .. import hacks_and_lies
 from ..commands import CommandException
+from ..commands.rename_window import named_by_program
 from ..enums import Alert, EditingKeys, RenderMode, Woke
 from ..ids import PaneId, WindowIndex
 from ..keys.actions import Kind, Origin, note, note_keys, started_by
@@ -446,6 +447,7 @@ class PaneMaker:
         terminal.screen.clipboard_func = lambda request: self.pymux.rich_clipboard.asked(pane, request)
         terminal.screen.dnd_func = lambda packet: self.pymux.drag_and_drop.pane_said(pane, packet)
         terminal.screen.file_transfer_func = lambda command: self.pymux.kitty_transfers.pane_said(pane, command)
+        terminal.screen.rename_func = lambda name: named_by_program(self.pymux, pane, name)
 
         return pane
 

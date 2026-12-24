@@ -114,6 +114,13 @@ class WindowOptions(Options):
         doc="Name the window after the program in its active pane. Off, it keeps the name it has. rename-window turns it off.",
         on_set=_name_follows,
     )
+    allow_rename: bool = option(
+        False,
+        doc=(
+            "May a program name its window with `ESC k <name> ST`? A name turns automatic-rename off, "
+            "and an empty one turns it back on. Off, the sequence is read and dropped. Lillecarl/pyterm#1045."
+        ),
+    )
     aggressive_resize: bool = option(
         True,
         doc="tmux's switch; pymux is always on: a window takes the size of the clients that show it.",
