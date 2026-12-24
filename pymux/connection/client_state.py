@@ -45,6 +45,7 @@ from ..ids import PaneId
 from ..keys.actions import Origin, started_by
 from ..keys.mouse_keys import MouseClicks
 from ..layout.layout import LayoutManager, pane_covers, pane_write_positions
+from ..layout.menu import MenuEntry
 from ..layout.plane import RESIZE_SHAPES
 from ..log import logger
 from ..notify.notifications import Notification
@@ -441,7 +442,7 @@ class ClientState:
         # (key, name, command), and what its title bar says. The key
         # of an entry is what runs it, and Escape leaves the menu.
         # Lillecarl/pyterm#299.
-        self.menu_entries: list[tuple[str, str, str]] = []
+        self.menu_entries: list[MenuEntry] = []
         self.menu_title = ""
 
         #: When a person last used this client, as a turn of
@@ -1225,7 +1226,7 @@ class ClientState:
                 layout.display_popup(*modes["popup"])
             if modes["menu"] is not None:
                 title, entries = modes["menu"]
-                layout.menu.show([tuple(entry) for entry in entries], title)
+                layout.menu.show([MenuEntry(*entry) for entry in entries], title)
 
             chooser = modes["chooser"]
             if chooser is not None:

@@ -28,7 +28,7 @@ from test_ssh_client import create_ssh_server, live_servers
 
 from pymux.answer import Answer
 from pymux.client import ssh_requests
-from pymux.client.forwards import Forwards
+from pymux.client.forwards import Forwards, Where
 from pymux.client.socks import Reply
 from pymux.client.ssh import SshClient
 from pymux.client.ssh_requests import forward_asked, forward_url_asked, open_asked, reap_forwards
@@ -524,7 +524,7 @@ async def test_a_forward_that_is_removed_does_not_come_back():
             await forwards.add(first, wanted)
             assert len(forwards) == 1
 
-            gone = forwards.remove((Direction.LOCAL, "127.0.0.1", ANY_PORT))
+            gone = forwards.remove(Where(Direction.LOCAL, "127.0.0.1", ANY_PORT))
             assert gone == wanted
             assert len(forwards) == 0
 
@@ -545,7 +545,7 @@ async def test_a_forward_is_removed_by_the_port_it_was_shown_at():
         opened = await forwards.add(connection, wanted)
         assert opened.port != ANY_PORT, "A bound listener reports its port."
 
-        gone = forwards.remove((Direction.LOCAL, "127.0.0.1", opened.port))
+        gone = forwards.remove(Where(Direction.LOCAL, "127.0.0.1", opened.port))
 
         assert gone == wanted
         assert len(forwards) == 0
@@ -562,7 +562,7 @@ async def test_a_forward_is_removed_by_any_name_for_loopback():
         wanted = Forward(Direction.LOCAL, "127.0.0.1", _free_port(), "127.0.0.1", echo_port)
         await forwards.add(connection, wanted)
 
-        gone = forwards.remove((Direction.LOCAL, "localhost", wanted.listen_port))
+        gone = forwards.remove(Where(Direction.LOCAL, "localhost", wanted.listen_port))
 
         assert gone == wanted
         assert len(forwards) == 0
@@ -575,7 +575,7 @@ async def test_removing_a_name_nobody_holds_removes_nothing():
         wanted = Forward(Direction.LOCAL, "127.0.0.1", _free_port(), "127.0.0.1", echo_port)
         await forwards.add(connection, wanted)
 
-        gone = forwards.remove((Direction.LOCAL, "127.0.0.1", wanted.listen_port + 1))
+        gone = forwards.remove(Where(Direction.LOCAL, "127.0.0.1", wanted.listen_port + 1))
 
         assert gone is None
         assert len(forwards) == 1

@@ -8,6 +8,7 @@ if TYPE_CHECKING:
 
 
 from pymux.commands import CommandException, CommandParser, CommandScope, add_command
+from pymux.layout.menu import MenuEntry
 
 
 def display_menu(pymux: Pymux, args: argparse.Namespace) -> None:
@@ -24,11 +25,11 @@ def display_menu(pymux: Pymux, args: argparse.Namespace) -> None:
     leaves without taking anything, and clicking a line runs it.
     Lillecarl/pyterm#299.
     """
-    entries: list[tuple[str, str, str]] = []
+    entries: list[MenuEntry] = []
     rest = list(args.entries)
     while len(rest) >= 3:
         name, key, command = rest[:3]
-        entries.append((key, name, command))
+        entries.append(MenuEntry(key, name, command))
         rest = rest[3:]
 
     if rest:

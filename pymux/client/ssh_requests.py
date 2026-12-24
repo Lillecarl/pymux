@@ -20,6 +20,8 @@ from libpymux.protocol import Field, Message, Packet
 
 from pymux.core.forwarding import MAY_NARROW, Direction, Forward, the_far_side_may_narrow, with_port
 
+from .forwards import Where
+
 if TYPE_CHECKING:
     from asyncssh import SSHClientConnection
 
@@ -77,7 +79,7 @@ def forward_in(packet: Message) -> Forward:
 
 def removed(forwards: Forwards, packet: Message) -> str:
     "Stop the forward a `forward` packet with `remove` names, and say what happened."
-    where = (
+    where = Where(
         Direction(packet[Field.DIRECTION]),
         packet[Field.LISTEN_HOST],
         packet[Field.LISTEN_PORT],
@@ -214,7 +216,7 @@ async def browser_asked(client: SshClient, connection: SSHClientConnection, pack
     try:
         await client.browsers.run(packet, forward)
     finally:
-        client.forwards.remove((Direction.REMOTE, "127.0.0.1", port))
+        client.forwards.remove(Where(Direction.REMOTE, "127.0.0.1", port))
 
 
 async def reap_forwards(client: SshClient) -> None:

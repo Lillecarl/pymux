@@ -38,9 +38,16 @@ __all__ = [
     "Wanted",
 ]
 
-#: What names a forward for removing it, and what two forwards may not
-#: share: the machine that listens, and where on it.
-Where = tuple[Direction, str, int]
+
+class Where(NamedTuple):
+    """
+    What names a forward for removing it, and what two forwards may not
+    share: the machine that listens, and where on it.
+    """
+
+    direction: Direction
+    host: str
+    port: int
 
 
 class Wanted(NamedTuple):
@@ -231,13 +238,12 @@ class Forwards:
         if where in self._wanted:
             return where
 
-        direction, host, port = where
         for key in self._wanted:
-            if key[0] is not direction:
+            if key.direction is not where.direction:
                 continue
-            if not _same_host(key[1], host):
+            if not _same_host(key.host, where.host):
                 continue
-            if port == key[2] or port == self._ports.get(key):
+            if where.port == key.port or where.port == self._ports.get(key):
                 return key
         return None
 
@@ -525,7 +531,7 @@ class Forwards:
 
 
 def _where(forward: Forward) -> Where:
-    return (forward.direction, forward.listen_host, forward.listen_port)
+    return Where(forward.direction, forward.listen_host, forward.listen_port)
 
 
 def _same_host(one: str, other: str) -> bool:

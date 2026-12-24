@@ -8,7 +8,7 @@ nothing here writes to a terminal.
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from pyte import escape
 from pyte.images import GraphicsImage, GraphicsPlacement
@@ -36,14 +36,28 @@ __all__ = [
 ]
 
 
-#: The pixels of an image that a placement shows: x, y, width, height.
-type Source = tuple[int, int, int, int]
+class Source(NamedTuple):
+    "The pixels of an image that a placement shows."
+
+    x: int
+    y: int
+    width: int
+    height: int
 
 
-#: One image a pane shows, as `pane_placements` yields it: the
-#: placement, the image, its size in cells, its top left cell on the
-#: screen, and the pixels of the image it shows, or None for all of it.
-type Placed = tuple[GraphicsPlacement, GraphicsImage, int, int, int, int, Source | None]
+class Placed(NamedTuple):
+    "One image a pane shows, as `pane_placements` yields it."
+
+    placement: GraphicsPlacement
+    image: GraphicsImage
+    #: Its size in cells.
+    columns: int
+    rows: int
+    #: Its top left cell on the screen.
+    x: int
+    y: int
+    #: The pixels of the image it shows, or None for all of it.
+    source: Source | None
 
 
 #: A scroll the renderer wrote: first row, last row, distance.
@@ -69,17 +83,17 @@ def source_rgba(image: GraphicsImage, source: Source | None) -> tuple[bytes, int
     pixels = _crop_rgba(pixels, image.width, image.height, source)
     if pixels is None:
         return None
-    return pixels, source[2], source[3]
+    return pixels, source.width, source.height
 
 
 def drawn_size(image: GraphicsImage, source: Source | None) -> tuple[int, int]:
     "The pixels a placement shows: the image, or the crop out of it."
     if source is not None:
-        return (source[2], source[3])
+        return (source.width, source.height)
     return (image.width, image.height)
 
 
-def _crop_rgba(pixels: bytes, width: int, height: int, source: tuple[int, int, int, int]) -> bytes | None:
+def _crop_rgba(pixels: bytes, width: int, height: int, source: Source) -> bytes | None:
     "Cut the source rectangle out of RGBA pixels."
     left, top, crop_width, crop_height = source
     if left < 0 or top < 0 or crop_width <= 0 or crop_height <= 0:
@@ -130,8 +144,8 @@ def _uncovered(placed: Placed, covered: Sequence[Rect]) -> Iterator[Placed]:
         start_y = top + (piece.y - y) * height // rows
         end_x = left + (piece.right - x) * width // columns
         end_y = top + (piece.bottom - y) * height // rows
-        cut = (start_x, start_y, max(1, end_x - start_x), max(1, end_y - start_y))
-        yield placement, image, piece.width, piece.height, piece.x, piece.y, cut
+        cut = Source(start_x, start_y, max(1, end_x - start_x), max(1, end_y - start_y))
+        yield Placed(placement, image, piece.width, piece.height, piece.x, piece.y, cut)
 
 
 def placeholder_placements(view: PaneView, cell_width: int, cell_height: int) -> Iterator[Placed]:
@@ -180,7 +194,7 @@ def placeholder_placements(view: PaneView, cell_width: int, cell_height: int) ->
         if source is None:
             continue  # The empty border around a fitted image.
 
-        placed = (placement, image, columns, rows, view.x + x + crop_left, view.y + y, source)
+        placed = Placed(placement, image, columns, rows, view.x + x + crop_left, view.y + y, source)
         if view.covered:
             yield from _uncovered(placed, view.covered)
         else:
@@ -226,7 +240,7 @@ def visible_placements(view: PaneView) -> Iterator[Placed]:
             piece_column, piece_row, box_columns, box_rows = piece or (0, 0, placement.columns, placement.rows)
             px_per_column = image.width / box_columns
             px_per_row = image.height / box_rows
-            source = (
+            source = Source(
                 int((piece_column + crop_left) * px_per_column),
                 int((piece_row + crop_top) * px_per_row),
                 max(1, int(columns * px_per_column)),
@@ -235,7 +249,7 @@ def visible_placements(view: PaneView) -> Iterator[Placed]:
         else:
             source = None
 
-        placed = (placement, image, columns, rows, view.x + x + crop_left, view.y + y + crop_top, source)
+        placed = Placed(placement, image, columns, rows, view.x + x + crop_left, view.y + y + crop_top, source)
         # Not through `_uncovered` when nothing covers the pane: a frame
         # pays for a generator per placement, which `checks.pymux-images`
         # counts.
@@ -298,7 +312,7 @@ def _placeholder_source(
     if right - left < 1 or bottom - top < 1:
         return None
 
-    return (
+    return Source(
         int(left),
         int(top),
         max(1, int(right - left)),
@@ -314,7 +328,7 @@ def put_command(
     columns: int,
     rows: int,
     z: int,
-    source: tuple[int, int, int, int] | None,
+    source: Source | None,
     natural: bool = False,
 ) -> str:
     """

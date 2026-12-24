@@ -162,6 +162,14 @@ class Seam:
         return "Seam(%s, %d)" % (type(self.split).__name__, self.index)
 
 
+class Glide(NamedTuple):
+    "A view's glide: where it left from, where it goes, and when it started, in the drawing container's clock."
+
+    start: Point
+    target: Point
+    started: float
+
+
 class View:
     """
     The part of the plane one client can see.
@@ -201,9 +209,8 @@ class View:
         #: first frame.
         self.shown: Point | None = None
 
-        #: The glide under way: where it left from, where it goes, and
-        #: when it started, in the drawing container's clock.
-        self.glide: tuple[Point, Point, float] | None = None
+        #: The glide under way.
+        self.glide: Glide | None = None
 
     @property
     def shown_rect(self) -> Rect:

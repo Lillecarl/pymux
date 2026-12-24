@@ -56,7 +56,7 @@ if TYPE_CHECKING:
     from .strip import Strip
     from .zoomed import Zoomed
 
-from .plane import Line, Pane, Plan, View
+from .plane import Glide, Line, Pane, Plan, View
 from .rects import Rect
 
 __all__ = ["PlanContainer"]
@@ -358,13 +358,13 @@ class PlanContainer(Container):
 
         if view.shown is None or duration <= 0:
             view.glide = None
-        elif view.glide is None or view.glide[1] != target:
-            view.glide = (view.shown, target, now) if view.shown != target else None
+        elif view.glide is None or view.glide.target != target:
+            view.glide = Glide(view.shown, target, now) if view.shown != target else None
 
         shown = target
         if view.glide is not None:
-            start, _, started = view.glide
-            done = (now - started) / duration
+            start = view.glide.start
+            done = (now - view.glide.started) / duration
             if done >= 1:
                 view.glide = None
             else:

@@ -98,6 +98,15 @@ def _mirrored(pane: Pane) -> bool:
     return isinstance(pane.process, RemoteProgram)
 
 
+class _Viewer(NamedTuple):
+    "A terminal that said its cell size."
+
+    last_used: int
+    cell_size: tuple[int, int]
+    #: Whether it watches the session asked about.
+    watches: bool
+
+
 class Terminals:
     "What each pane and each client was last told; the server's registry says the rest."
 
@@ -350,9 +359,8 @@ class Terminals:
 
     def _known_cell_size(self, session: Session | None = None) -> tuple[int, int] | None:
         "`cell_size` when some terminal said one, else None."
-        # (last used, cell size, watches `session`)
-        known: list[tuple[int, tuple[int, int], bool]] = [
-            (
+        known: list[_Viewer] = [
+            _Viewer(
                 client_state.last_used,
                 (client.graphics.cell_width, client.graphics.cell_height),
                 client_state.session is session,
@@ -363,11 +371,11 @@ class Terminals:
         for link, terminal in self.viewing_peers():
             if terminal.cell_size is not None:
                 watches = any(self.pymux.session_holding(source.pane) is session for source in link.sources.values())
-                known.append((link.last_used, terminal.cell_size, watches))
-        watching = [viewer for viewer in known if viewer[2]] or known
+                known.append(_Viewer(link.last_used, terminal.cell_size, watches))
+        watching = [viewer for viewer in known if viewer.watches] or known
         if not watching:
             return None
-        return max(watching, key=lambda viewer: viewer[0])[1]
+        return max(watching, key=lambda viewer: viewer.last_used).cell_size
 
     def sync_cell_size(self) -> None:
         """

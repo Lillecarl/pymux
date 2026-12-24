@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType, MouseModifier
 
@@ -160,6 +160,15 @@ def bound_key(text: str) -> tuple[str, ...] | MouseKey:
 _BUTTON_NUMBERS = {MouseButton.LEFT: 1, MouseButton.MIDDLE: 2, MouseButton.RIGHT: 3}
 
 
+class Press(NamedTuple):
+    "A press that a click counts: the button, and where it was."
+
+    button: int
+    location: MouseLocation
+    #: The pane or range it was over.
+    place: object
+
+
 @dataclass
 class MouseClicks:
     """
@@ -182,7 +191,7 @@ class MouseClicks:
     #: Presses so far in the click being counted: 0, 1 or 2.
     presses: int = 0
     #: The button and the place the counted presses were at.
-    press_at: tuple[int, MouseLocation, object] | None = None
+    press_at: Press | None = None
     #: When the last counted press came, by `time.monotonic`.
     pressed_at: float = 0.0
     #: Counts the second presses, so a timer started for one can tell it is still the latest.
@@ -219,7 +228,7 @@ class MouseClicks:
                 if button == 0:
                     return None
                 self.dragging = 0
-                at = (button, location, place)
+                at = Press(button, location, place)
                 if self.presses and (self.press_at != at or now - self.pressed_at > CLICK_TIMEOUT):
                     self.presses = 0
                 self.press_at, self.pressed_at = at, now

@@ -53,7 +53,7 @@ from pyte.html import visible_char
 from pyte.painted import Paint
 
 from .graphics.graphics import PaneView
-from .graphics.placements import pane_placements, source_rgba
+from .graphics.placements import Source, pane_placements, source_rgba
 from .graphics.window_frames import UNDER_BACKGROUNDS, WINDOW_Z
 from .layout import box_drawing
 
@@ -209,7 +209,7 @@ class Shown:
     z: int
     #: A `GraphicsImage`, or the `Pixels` of a Wayland window's frame.
     image: Any
-    source: tuple[int, int, int, int] | None
+    source: Source | None
 
 
 @dataclass(frozen=True, slots=True)

@@ -104,7 +104,7 @@ def _clients_tree(pymux: Pymux):
             {
                 "session_id": state.session.session_id,
                 "session_name": state.session.name,
-                "window_id": found[1].window_id if found is not None else None,
+                "window_id": found.window.window_id if found is not None else None,
                 "pane_id": pane.pane_id if pane is not None else None,
             }
         )

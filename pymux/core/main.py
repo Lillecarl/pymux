@@ -11,7 +11,7 @@ from collections import deque
 from collections.abc import Coroutine, Iterable
 from contextlib import asynccontextmanager, suppress
 from functools import partial
-from typing import TYPE_CHECKING, Any, ClassVar, TextIO
+from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, TextIO
 
 import anyio
 import anyio.abc
@@ -121,6 +121,14 @@ def hold_the_build() -> list[int]:
             # `python314.zip` and the like, which need not exist.
             continue
     return list(held.values())
+
+
+class PanePlace(NamedTuple):
+    "Where a pane is: its session, its window, and the pane."
+
+    session: Session
+    window: Window
+    pane: Pane
 
 
 class Pymux:
@@ -1084,7 +1092,7 @@ class Pymux:
         place = self._place_of(pane)
         return None if place is None else place[0]
 
-    def place_of_pane_id(self, pane_id: PaneId | None) -> tuple[Session, Window, Pane] | None:
+    def place_of_pane_id(self, pane_id: PaneId | None) -> PanePlace | None:
         """
         The session, window and pane for a pane id, or None when the
         pane is gone. The hub jumps to a notification with this.
@@ -1095,7 +1103,7 @@ class Pymux:
         if pane is None:
             return None
         place = self._place_of(pane)
-        return None if place is None else (*place, pane)
+        return None if place is None else PanePlace(*place, pane)
 
     def displayed_now(self) -> datetime.datetime:
         """

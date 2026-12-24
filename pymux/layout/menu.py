@@ -7,7 +7,7 @@ the entry a key or a click picks. Lillecarl/pyterm#299.
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from prompt_toolkit.application import get_app
 from prompt_toolkit.formatted_text import StyleAndTextTuples
@@ -28,7 +28,15 @@ if TYPE_CHECKING:
 
     from .layout import LayoutManager
 
-__all__ = ["Menu"]
+__all__ = ["Menu", "MenuEntry"]
+
+
+class MenuEntry(NamedTuple):
+    "One line of a menu: the key that runs it, its name, and the command it runs."
+
+    key: str
+    name: str
+    command: str
 
 
 class Menu:
@@ -42,7 +50,7 @@ class Menu:
         self._box: Container | None = None
         self._rows: Window | None = None
 
-    def show(self, entries: list[tuple[str, str, str]], title: str = "") -> None:
+    def show(self, entries: list[MenuEntry], title: str = "") -> None:
         """
         The menu of `display-menu`: a line per entry, with the key
         that runs it beside the name. The box draws where the other
@@ -75,17 +83,16 @@ class Menu:
             spelling = key if isinstance(key, str) else str(key)
 
         for entry in self.client_state.menu_entries:
-            if entry[0].lower() == spelling.lower():
+            if entry.key.lower() == spelling.lower():
                 self._run_entry(entry)
                 return
 
-    def _run_entry(self, entry: tuple[str, str, str]) -> None:
-        _key, _name, command = entry
+    def _run_entry(self, entry: MenuEntry) -> None:
         self.close()
         with started_by(Origin.MENU):
-            self.pymux.handle_command(command)
+            self.pymux.handle_command(entry.command)
 
-    def _click_handler(self, entry: tuple[str, str, str]) -> Callable[[MouseEvent], NotImplementedOrNone]:
+    def _click_handler(self, entry: MenuEntry) -> Callable[[MouseEvent], NotImplementedOrNone]:
         "Return a mouse handler that runs the entry when clicking."
 
         def handler(mouse_event: MouseEvent) -> NotImplementedOrNone:
@@ -104,10 +111,10 @@ class Menu:
         does. Lillecarl/pyterm#299.
         """
         result: StyleAndTextTuples = []
-        for key, name, _command in self.client_state.menu_entries:
-            handler = self._click_handler((key, name, _command))
-            result.append(("class:chooser.hint", " %s " % (key or " "), handler))
-            result.append(("", "%s\n" % name, handler))
+        for entry in self.client_state.menu_entries:
+            handler = self._click_handler(entry)
+            result.append(("class:chooser.hint", " %s " % (entry.key or " "), handler))
+            result.append(("", "%s\n" % entry.name, handler))
         return result
 
     def box(self) -> Container:

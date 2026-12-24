@@ -44,7 +44,7 @@ from tether.rpc import Calls
 from tether.session import Channel, KeyedChannel, SessionLost
 
 from ..client.defaults import is_ssh_url
-from ..client.forwards import Forwards
+from ..client.forwards import Forwards, Where
 from ..client.reconnect import link_ended_notice, link_notice, peer_link_may_come_back, why
 from ..client.relink import Relink, Restarting, Wait
 from ..client.ssh_requests import added, forward_in, forwards_packet, removed
@@ -1386,7 +1386,7 @@ class Peer:
             answer({Field.ERROR: str(refused)})
             return
         self.browsers[owners_id] = launch.launch_id
-        where = (Direction.REMOTE, "127.0.0.1", port)
+        where = Where(Direction.REMOTE, "127.0.0.1", port)
         try:
             try:
                 connection = self._ssh_connection()
