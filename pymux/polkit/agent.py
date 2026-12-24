@@ -677,6 +677,32 @@ async def _display_moved(
 
 
 async def _owner_of(bus: MessageBus, name: str) -> str:
+    """
+    The unique name that holds `name`, started when nobody holds it yet:
+    polkitd runs on demand, and a host with no desktop has not asked for
+    it. Not started first: a bus with no service file for a name answers
+    `ServiceUnknown` even while somebody holds it.
+    """
+    from dbus_fast import DBusError
+
+    try:
+        return await _name_owner(bus, name)
+    except DBusError as e:
+        if e.type != "org.freedesktop.DBus.Error.NameHasNoOwner":
+            raise
+    await _call(
+        bus,
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "StartServiceByName",
+        "su",
+        [name, 0],
+    )
+    return await _name_owner(bus, name)
+
+
+async def _name_owner(bus: MessageBus, name: str) -> str:
     (owner,) = await _call(
         bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner", "s", [name]
     )
