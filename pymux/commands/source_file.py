@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 import os
 from collections.abc import Awaitable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 if TYPE_CHECKING:
     from pymux.core.main import Pymux
@@ -12,8 +12,13 @@ if TYPE_CHECKING:
 from pymux import grammar
 from pymux.commands import CommandException, CommandParser, CommandScope, _run_in_order, add_command, read_commands
 
-#: One command of a file, with where it is: the file and its line.
-Located = tuple[str, int, list[str]]
+
+class Located(NamedTuple):
+    "One command of a file, and where it stands in it."
+
+    filename: str
+    line: int
+    words: list[str]
 
 
 def source_file(pymux: Pymux, args: argparse.Namespace):
@@ -48,7 +53,7 @@ def source_file(pymux: Pymux, args: argparse.Namespace):
             finally:
                 pymux.sourcing = None
             continue
-        commands.extend((filename, command.line, command.strings()) for command in parsed)
+        commands.extend(Located(filename, command.line, command.strings()) for command in parsed)
 
     return _run_located(pymux, commands)
 

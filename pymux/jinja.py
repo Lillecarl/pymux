@@ -83,11 +83,19 @@ EXTRA_FACTS: dict[str, Callable[[FormatContext], object]] = {
 type _Reader = Callable[[FormatContext], object]
 
 
+class _Read(NamedTuple):
+    "One fact a template asks for: its name, how to read it, and what it is when that fails."
+
+    name: str
+    reader: _Reader
+    failed: object
+
+
 class _Compiled(NamedTuple):
     "A template, and how to read each fact it asks for and what it is when that fails."
 
     template: Template
-    readers: tuple[tuple[str, _Reader, object], ...]
+    readers: tuple[_Read, ...]
     #: jinja2's own globals (`range`, `namespace`, ...). `Template.render`
     #: copies them out of a `ChainMap` on every call, a name at a time,
     #: and that cost a keystroke more than every fact it read.
@@ -95,17 +103,17 @@ class _Compiled(NamedTuple):
     globals: dict[str, object]
 
 
-def _readers(names: frozenset[str]) -> tuple[tuple[str, _Reader, object], ...]:
+def _readers(names: frozenset[str]) -> tuple[_Read, ...]:
     "Each name pymux has a fact for. jinja2 answers any other with nothing, as `#{not_a_variable}` does."
     from .format import tmux_variables
 
-    readers: list[tuple[str, _Reader, object]] = []
+    readers: list[_Read] = []
     for name in sorted(names):
         extra = EXTRA_FACTS.get(name)
         if extra is not None:
-            readers.append((name, extra, {}))
+            readers.append(_Read(name, extra, {}))
         elif (handler := tmux_variables.get(name)) is not None:
-            readers.append((name, handler, ""))
+            readers.append(_Read(name, handler, ""))
     return tuple(readers)
 
 

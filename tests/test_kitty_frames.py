@@ -22,6 +22,7 @@ from pymux.graphics.kitty_frames import (
     SHM_PROBE_ID,
     Base64Carrier,
     Pictures,
+    Rect,
     ShmCarrier,
     frame_commands,
     rgba,
@@ -137,25 +138,27 @@ BLUE = bytes([0, 0, 0xFF])
 def test_a_frame_of_many_rectangles_becomes_their_bounding_box():
     "kitty uploads the whole image per edit. Lillecarl/pyterm#646."
     pictures = Pictures()
-    assert pictures.merged(7, True, 4, 3, [(0, 0, 4, 3, BLUE * 12)]) == [(0, 0, 4, 3, BLUE * 12)]
-    merged = pictures.merged(7, False, 4, 3, [(0, 0, 1, 1, RED), (2, 1, 2, 1, RED * 2)])
-    assert merged == [(0, 0, 4, 2, RED + BLUE * 3 + BLUE * 2 + RED * 2)]
+    assert pictures.merged(7, True, 4, 3, [Rect(0, 0, 4, 3, BLUE * 12)]) == [Rect(0, 0, 4, 3, BLUE * 12)]
+    merged = pictures.merged(7, False, 4, 3, [Rect(0, 0, 1, 1, RED), Rect(2, 1, 2, 1, RED * 2)])
+    assert merged == [Rect(0, 0, 4, 2, RED + BLUE * 3 + BLUE * 2 + RED * 2)]
 
 
 def test_one_rectangle_goes_as_it_is_and_still_lands_in_the_copy():
     pictures = Pictures()
-    pictures.merged(7, True, 2, 1, [(0, 0, 2, 1, BLUE * 2)])
-    assert pictures.merged(7, False, 2, 1, [(1, 0, 1, 1, RED)]) == [(1, 0, 1, 1, RED)]
-    assert pictures.merged(7, False, 2, 1, [(0, 0, 1, 1, RED), (0, 0, 1, 1, RED)]) == [(0, 0, 1, 1, RED)]
-    assert pictures.merged(7, False, 2, 1, [(0, 0, 1, 1, BLUE), (1, 0, 1, 1, BLUE)]) == [(0, 0, 2, 1, BLUE * 2)]
+    pictures.merged(7, True, 2, 1, [Rect(0, 0, 2, 1, BLUE * 2)])
+    assert pictures.merged(7, False, 2, 1, [Rect(1, 0, 1, 1, RED)]) == [Rect(1, 0, 1, 1, RED)]
+    assert pictures.merged(7, False, 2, 1, [Rect(0, 0, 1, 1, RED), Rect(0, 0, 1, 1, RED)]) == [Rect(0, 0, 1, 1, RED)]
+    assert pictures.merged(7, False, 2, 1, [Rect(0, 0, 1, 1, BLUE), Rect(1, 0, 1, 1, BLUE)]) == [
+        Rect(0, 0, 2, 1, BLUE * 2)
+    ]
 
 
 def test_without_a_copy_the_rectangles_go_one_by_one():
     "No whole frame came yet, or the size changed since."
     pictures = Pictures()
-    rects = [(0, 0, 1, 1, RED), (1, 0, 1, 1, RED)]
+    rects = [Rect(0, 0, 1, 1, RED), Rect(1, 0, 1, 1, RED)]
     assert pictures.merged(7, False, 2, 1, rects) == rects
-    pictures.merged(7, True, 2, 1, [(0, 0, 2, 1, BLUE * 2)])
+    pictures.merged(7, True, 2, 1, [Rect(0, 0, 2, 1, BLUE * 2)])
     assert pictures.merged(7, False, 3, 1, rects) == rects
 
 

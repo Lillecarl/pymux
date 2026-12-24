@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from pyte.extra_cursors import ExtraCommand, ExtraShape, Where
+from pyte.extra_cursors import CursorAt, ExtraCommand, ExtraShape, Where
 from pyte.sequences.csi import Csi, Marker, Parameter, csi
 
 if TYPE_CHECKING:
@@ -30,8 +30,8 @@ __all__ = ["ExtraCursorsSent", "Placed", "cursors_on_the_client"]
 #: enough for a terminal to drop it.
 _POINTS_PER_SEQUENCE = 64
 
-#: A cursor on the client's screen: its row, its column and its shape.
-Placed = tuple[int, int, ExtraShape]
+#: A cursor on the client's screen.
+type Placed = CursorAt
 
 
 def cursors_on_the_client(
@@ -59,7 +59,7 @@ def cursors_on_the_client(
         cell_y, cell_x = y + down, x + across
         if any(rect.x <= cell_x < rect.right and rect.y <= cell_y < rect.bottom for rect in covered):
             continue
-        placed.add((cell_y, cell_x, shape))
+        placed.add(CursorAt(cell_y, cell_x, shape))
     return frozenset(placed)
 
 

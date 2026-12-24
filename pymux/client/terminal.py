@@ -47,7 +47,7 @@ from pymux.config import client_options_in, find_configs
 from pymux.files import ArrivingFiles, Whole
 from pymux.graphics.graphics import CELL_SIZE_QUERY, RESTORE_CURSOR, SAVE_CURSOR, VERSION_QUERY
 from pymux.graphics.graphics import QUERY_SEQUENCE as GRAPHICS_QUERY
-from pymux.graphics.kitty_frames import Base64Carrier, Pictures, ShmCarrier, decoders, frame_commands, shm_probe
+from pymux.graphics.kitty_frames import Base64Carrier, Pictures, Rect, ShmCarrier, decoders, frame_commands, shm_probe
 from pymux.notify.osc import PASSTHROUGH_VARIABLE, set_user_var
 from pymux.style.colors import COLOR_QUERIES, TRUECOLOR_PROBE
 from pymux.utils import nonblocking
@@ -74,8 +74,6 @@ if TYPE_CHECKING:
     from prompt_toolkit.output import ColorDepth
     from tether.rpc import Handler
     from tether.session import Session
-
-    from pymux.graphics.kitty_frames import Rect
 
     from .audio import AudioClient
 
@@ -641,9 +639,9 @@ class TerminalClient(Client):
             if rects is None:
                 return False
         elif whole and parts:
-            rects = [(0, 0, width, height, b"".join(band[4] for band in parts))]
+            rects = [Rect(0, 0, width, height, b"".join(band[4] for band in parts))]
         else:
-            rects = [tuple(band) for band in parts]
+            rects = [Rect(*band) for band in parts]
         rects = self._pictures.merged(image, whole, width, height, rects)
         answer = bool(packet.get(Field.ANSWER)) and bool(rects)
         try:
@@ -676,7 +674,7 @@ class TerminalClient(Client):
             # new decoder takes.
             del self._decoders[image]
             return None
-        return decoded
+        return [Rect(*rect) for rect in decoded]
 
     def _process(self, packet: Message) -> None:
         "Hand a packet from the server to the method that handles its kind."

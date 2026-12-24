@@ -32,7 +32,7 @@ import os
 import zlib
 from collections.abc import Callable, Iterable
 from multiprocessing import shared_memory
-from typing import Any
+from typing import Any, NamedTuple
 
 from libpymux.protocol import Codec
 from pyte.sequences.kitty_graphics import Action, Compression, GraphicsCommand, GraphicsKey, Medium, Quiet, Value
@@ -53,7 +53,23 @@ SHM_PROBE_ID = 0x7FFF_FF31
 #: (`data-types.c`, `SHM_NAME_MAX`).
 SHM_NAME_MAX = 30
 
-Rect = tuple[int, int, int, int, bytes]
+
+class Rect(NamedTuple):
+    "RGB pixels of a window pane's frame, and where on the frame they go."
+
+    x: int
+    y: int
+    width: int
+    height: int
+    pixels: bytes
+
+
+class _Held(NamedTuple):
+    "The copy of a frame a terminal is known to hold, as RGB."
+
+    width: int
+    height: int
+    picture: bytearray
 
 
 def rgba(rgb: bytes) -> bytearray:
@@ -152,7 +168,8 @@ def frame_commands(
     whole: bool,
     width: int,
     height: int,
-    rects: Iterable[Rect],
+    # A decoder's own rectangles too, which come out of Rust as plain tuples.
+    rects: Iterable[tuple[int, int, int, int, bytes]],
     carrier: Base64Carrier | ShmCarrier,
     answer: bool = False,
 ) -> str:
@@ -206,7 +223,7 @@ class Pictures:
     """
 
     def __init__(self) -> None:
-        self._held: dict[int, tuple[int, int, bytearray]] = {}
+        self._held: dict[int, _Held] = {}
 
     def clear(self) -> None:
         self._held.clear()
@@ -214,15 +231,15 @@ class Pictures:
     def merged(self, image: int, whole: bool, width: int, height: int, rects: list[Rect]) -> list[Rect]:
         "Take the frame into the copy, and answer the rectangles to send: one, when the copy allows."
         if whole:
-            if len(rects) == 1 and len(rects[0][4]) == width * height * 3:
-                self._held[image] = (width, height, bytearray(rects[0][4]))
+            if len(rects) == 1 and len(rects[0].pixels) == width * height * 3:
+                self._held[image] = _Held(width, height, bytearray(rects[0].pixels))
             else:
                 self._held.pop(image, None)
             return rects
         held = self._held.get(image)
-        if held is None or held[:2] != (width, height):
+        if held is None or (held.width, held.height) != (width, height):
             return rects
-        picture = held[2]
+        picture = held.picture
         row = width * 3
         for x, y, w, h, pixels in rects:
             for line in range(h):
@@ -230,12 +247,12 @@ class Pictures:
                 picture[at : at + w * 3] = pixels[line * w * 3 : (line + 1) * w * 3]
         if len(rects) <= 1:
             return rects
-        left = min(rect[0] for rect in rects)
-        top = min(rect[1] for rect in rects)
-        right = max(rect[0] + rect[2] for rect in rects)
-        bottom = max(rect[1] + rect[3] for rect in rects)
+        left = min(rect.x for rect in rects)
+        top = min(rect.y for rect in rects)
+        right = max(rect.x + rect.width for rect in rects)
+        bottom = max(rect.y + rect.height for rect in rects)
         box = b"".join(picture[line * row + left * 3 : line * row + right * 3] for line in range(top, bottom))
-        return [(left, top, right - left, bottom - top, box)]
+        return [Rect(left, top, right - left, bottom - top, box)]
 
 
 def decoders() -> dict[str, Callable[[], Any]]:

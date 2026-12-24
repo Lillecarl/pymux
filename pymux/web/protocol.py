@@ -94,6 +94,17 @@ WELCOME = "welcome"
 PLAIN_STYLE = 0
 
 
+class _StyleKey(NamedTuple):
+    "One way of drawing, as a viewer is told it."
+
+    classes: str
+    style: str
+    href: str
+
+
+_PLAIN_KEY = _StyleKey("", "", "")
+
+
 class PaneView:
     """
     One viewer's idea of one pane.
@@ -110,7 +121,7 @@ class PaneView:
 
         #: The declarations this viewer has been given, and the number
         #: each one went out as.
-        self._styles: dict[tuple[str, str, str], int] = {}
+        self._styles: dict[_StyleKey, int] = {}
         self._next_style = PLAIN_STYLE + 1
 
         #: The screen-wide answers a row does not carry. Each one changes
@@ -270,8 +281,8 @@ class PaneView:
     def _style_number(self, appearance: Appearance, reverse_video: bool, styles: dict[str, dict[str, str]]) -> int:
         "The number this way of drawing goes out as, naming it if it is new."
         drawn = style_of(appearance, reverse_video)
-        key = (drawn.classes, drawn.style, href_of(appearance.hyperlink))
-        if key == ("", "", ""):
+        key = _StyleKey(drawn.classes, drawn.style, href_of(appearance.hyperlink))
+        if key == _PLAIN_KEY:
             return PLAIN_STYLE
 
         held = self._styles.get(key)
@@ -288,12 +299,12 @@ class PaneView:
         # a word rather than the declarations again.
         # Lillecarl/pyterm#462.
         entry: dict[str, str] = {}
-        if key[0]:
-            entry["c"] = key[0]
-        if key[1]:
-            entry["s"] = key[1]
-        if key[2]:
-            entry["h"] = key[2]
+        if key.classes:
+            entry["c"] = key.classes
+        if key.style:
+            entry["s"] = key.style
+        if key.href:
+            entry["h"] = key.href
         styles[str(held)] = entry
         return held
 

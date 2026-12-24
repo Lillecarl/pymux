@@ -25,7 +25,7 @@ from prompt_toolkit.output.color_depth import ColorDepth
 from prompt_toolkit.output.vt100 import Vt100_Output
 from prompt_toolkit.selection import SelectionType
 from prompt_toolkit.styles import DynamicStyle
-from ptterm.copy_mode import copy_mode_key_bindings
+from ptterm.copy_mode import CopyPlace, copy_mode_key_bindings
 from pyte.mouse import MouseAction, MouseInput
 from pyte.screen import Screen
 from pyte.streams import Stream
@@ -42,8 +42,7 @@ if TYPE_CHECKING:
 
 __all__ = ["MirrorCopy", "Place", "place_of"]
 
-#: A caret, where the selection starts and its kind (`CopyView.place`).
-type Place = tuple[int, int | None, str | None]
+type Place = CopyPlace
 
 _KINDS = frozenset(kind.value for kind in SelectionType)
 
@@ -56,10 +55,10 @@ def place_of(value: object) -> Place | None:
     if type(caret) is not int or caret < 0:
         return None
     if start is None or kind is None:
-        return caret, None, None
+        return CopyPlace(caret, None, None)
     if type(start) is not int or start < 0 or kind not in _KINDS:
-        return caret, None, None
-    return caret, start, kind
+        return CopyPlace(caret, None, None)
+    return CopyPlace(caret, start, kind)
 
 
 #: The button of an SGR mouse report for each action a peer sends.

@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from pymux.core.main import Pymux
+    from pymux.core.main import PanePlace, Pymux
     from pymux.core.pane import Pane
     from pymux.core.session import Session
     from pymux.core.window_tree import Window
@@ -81,18 +81,18 @@ def rows_of(pymux: Pymux, records: list[Notification], text: str = "") -> list[H
     otherwise the messages that do; a window with none left goes.
     """
     groups: dict[int | None, list[Notification]] = {}
-    places: dict[int | None, tuple[Session | None, Window | None, Pane | None]] = {}
+    places: dict[int | None, PanePlace | None] = {}
     for record in reversed(records):
         found = pymux.place_of_pane_id(record.pane_id)
-        key = None if found is None else id(found[1])
+        key = None if found is None else id(found.window)
         if key not in groups:
             groups[key] = []
-            places[key] = found if found is not None else (None, None, None)
+            places[key] = found
         groups[key].append(record)
 
     rows: list[Heading | Message] = []
     for key, group in groups.items():
-        session, window, pane = places[key]
+        session, window, pane = places[key] or (None, None, None)
         heading = Heading(
             session=session,
             window=window,

@@ -146,6 +146,16 @@ def read_tree(tree: Tree) -> dict[type, list[Any]]:
     return read
 
 
+class _TreeSent(NamedTuple):
+    "A tree as the owner sent it, which `MirrorTree.update` takes."
+
+    server: str
+    server_id: str
+    tree: Tree
+    #: The owner's size of each window.
+    sizes: object
+
+
 class RemoteSession(NamedTuple):
     """
     Where a mirrored session lives: the link to its owner, its id there,
@@ -182,7 +192,7 @@ class MirrorTree:
         self.peer = peer
         #: The last tree the owner sent, as `update` took it, to apply again
         #: when the link chosen for one of its servers changes.
-        self._last: tuple[str, str, Tree, object] | None = None
+        self._last: _TreeSent | None = None
         #: The servers whose sessions the last tree carries, by id, with
         #: the fewest links to each (`chosen_routes`).
         self.origins: dict[str, int] = {}
@@ -228,7 +238,7 @@ class MirrorTree:
         of each window, as `[id, rows, columns]`.
         """
         own = self.pymux.server_id
-        self._last = (server, server_id, tree, sizes)
+        self._last = _TreeSent(server, server_id, tree, sizes)
         rows = read_tree(tree)
         looped = {row.session_id for row in rows[SessionRow] if server_id == own or own in row.server_ids.split("/")}
         rows = _without_sessions(rows, looped)
@@ -273,9 +283,9 @@ class MirrorTree:
         "Apply the last tree again when the sessions another link is chosen for changed."
         if self._last is None:
             return
-        server, server_id, tree, sizes = self._last
-        if self._elsewhere(server_id, read_tree(tree)[SessionRow]) != self.elsewhere:
-            self.update(server, server_id, tree, sizes)
+        last = self._last
+        if self._elsewhere(last.server_id, read_tree(last.tree)[SessionRow]) != self.elsewhere:
+            self.update(*last)
 
     def _elsewhere(self, server_id: str, rows: list[SessionRow]) -> frozenset[int]:
         "The sessions of `rows` whose server another link is chosen for."
@@ -571,12 +581,8 @@ def _owner_sizes(sizes: object) -> dict[int, Size]:
     "The `sizes` of a tree packet by window id; what is not three positive numbers is left out."
     found: dict[int, Size] = {}
     for entry in sizes if isinstance(sizes, list) else ():
-        if (
-            isinstance(entry, list)
-            and len(entry) == 3
-            and all(isinstance(number, int) for number in entry)
-            and entry[1] > 0
-            and entry[2] > 0
-        ):
-            found[entry[0]] = Size(rows=entry[1], columns=entry[2])
+        if isinstance(entry, list) and len(entry) == 3 and all(isinstance(number, int) for number in entry):
+            window_id, rows, columns = entry
+            if rows > 0 and columns > 0:
+                found[window_id] = Size(rows=rows, columns=columns)
     return found
