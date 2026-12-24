@@ -10,7 +10,9 @@ from __future__ import annotations
 import json
 import math
 import time
+from types import SimpleNamespace
 
+import anyio
 import pytest
 
 from pymux import audio
@@ -548,6 +550,35 @@ def test_an_open_microphone_takes_a_new_bitrate():
         assert microphone._encoder.bitrate == 24000
     finally:
         client.close()
+
+
+async def test_a_client_that_goes_ends_its_sound_without_a_failure(monkeypatch):
+    """
+    The link's task group raises the broken pipe inside a group, and a
+    plain `except BrokenPipeError` let that through as an error in the
+    log at every disconnect. Lillecarl/pyterm#659.
+    """
+    from pymux.connection import client as client_module
+    from pymux.pipes.base import BrokenPipeError as PipeGone
+
+    class GoneLink:
+        def __init__(self, client: object) -> None:
+            pass
+
+        async def run(self) -> None:
+            async with anyio.create_task_group():
+                raise PipeGone
+
+    opened, closed = [], []
+    role = SimpleNamespace(
+        audio=None, pymux=SimpleNamespace(audio=SimpleNamespace(link_opened=opened.append, link_closed=closed.append))
+    )
+    monkeypatch.setattr(client_module, "AudioLink", GoneLink)
+
+    await client_module.ClientRole.carry_audio(role)
+
+    assert len(opened) == len(closed) == 1
+    assert role.audio is None
 
 
 @pytest.mark.parametrize("value", ["5", "511", "fast"])

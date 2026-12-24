@@ -504,7 +504,9 @@ class ClientRole:
         self.pymux.audio.link_opened(link)
         try:
             await link.run()
-        except BrokenPipeError:
+        except* BrokenPipeError:
+            # The client went, which ends its sound: no failure. `except*`,
+            # because the link's task group raises it inside a group.
             pass
         finally:
             self.audio = None
