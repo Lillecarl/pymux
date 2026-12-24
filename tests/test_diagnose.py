@@ -14,7 +14,6 @@ import os
 import socket
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 from test_upgrade import _once_it_answers
@@ -51,12 +50,10 @@ def test_a_report_of_a_running_server(tmp_path):
         stderr=subprocess.DEVNULL,
     )
     try:
-        deadline = time.time() + 10
-        while not os.path.exists(sock) and time.time() < deadline:
-            time.sleep(0.05)
-        assert os.path.exists(sock), "the test server never came up"
         # The first command makes the first window, and under load that
-        # took longer than diagnose's 2 s. Lillecarl/pyterm#1002.
+        # took longer than diagnose's 2 s. Lillecarl/pyterm#1002. The wait
+        # is fair time, and it covers the socket not being there yet: a
+        # wall-clock wait for the file failed at a load average of 100.
         _once_it_answers(Path(sock), "list-sessions")
 
         report = diagnose(socket_name=sock, config_files=[])
