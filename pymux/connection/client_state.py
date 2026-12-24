@@ -868,7 +868,8 @@ class ClientState:
         taken what it holds. A window frame can be megabytes, and frames
         that queue behind each other only arrive late. Lillecarl/pyterm#631.
         """
-        if self._waiting_for_drain or self.client is None:
+        # A connection that ends draws a last frame: nothing drains after it.
+        if self._waiting_for_drain or self.client is None or not self.client.connection.serves:
             return
         self._waiting_for_drain = True
         connection = self.client.connection

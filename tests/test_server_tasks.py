@@ -238,6 +238,23 @@ async def test_a_task_spawned_on_a_closed_connection_says_so(caplog):
         assert "does not serve" in caplog.text, caplog.text
 
 
+async def test_a_connection_says_whether_it_serves():
+    """
+    Before its scope opens and while it serves, a spawned task runs; after
+    it ends, none does. A frame drawn as a client goes asks this before it
+    waits for the terminal to drain, and the warning above came at every
+    disconnect.
+    """
+    async with anyio.create_task_group() as tasks:
+        connection = ServerConnection(FakePymux(tasks), FakePipe())
+        assert connection.serves
+        await _until(lambda: connection._tasks is not None)
+        assert connection.serves
+        connection.close_connection()
+        await _until(lambda: connection._tasks is None)
+        assert not connection.serves
+
+
 async def test_a_read_that_keeps_failing_ends_the_connection():
     """
     **The spin, and the whole of Lillecarl/pyterm#331.**

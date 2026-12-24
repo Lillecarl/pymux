@@ -173,6 +173,11 @@ class ServerConnection:
 
         self.pymux.serving.serve_connection(self)
 
+    @property
+    def serves(self) -> bool:
+        "Whether a coroutine spawned now runs: the connection serves, or is about to."
+        return self._tasks is not None or self._before_serving is not None
+
     def spawn(self, coro: Coroutine[Any, Any, object]) -> None:
         """
         Run a coroutine in the background of this connection.
