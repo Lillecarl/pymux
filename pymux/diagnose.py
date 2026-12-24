@@ -123,23 +123,28 @@ def _socket_report(socket_name: str | None) -> dict[str, Any]:
     from pymux.client import command_client
     from pymux.client.command import CommandClient
 
-    try:
+    def ask(command: str) -> str:
+        # A client carries one command, so each question dials again.
         client = command_client(socket_name)
+        # A socket that answers the connect and nothing else -- some other
+        # daemon on a mistyped path -- must not hold the report hostage:
+        # two seconds, and then it is called mute. Only the unix-socket
+        # client takes a timeout; the others answer or fail on their own.
+        if isinstance(client, CommandClient):
+            return _io_capture(lambda: client.run_command(command, timeout=2.0)).strip()
+        return _io_capture(lambda: client.run_command(command)).strip()
+
+    try:
+        report["sessions"] = ask("list-sessions") or None
     except OSError as error:
         report["error"] = str(error)
         return report
 
     report["connectable"] = True
-    # A socket that answers the connect and nothing else -- some other
-    # daemon on a mistyped path -- must not hold the report hostage:
-    # two seconds, and then it is called mute. Only the unix-socket
-    # client takes a timeout; the others answer or fail on their own.
-    if isinstance(client, CommandClient):
-        answer = _io_capture(lambda: client.run_command("list-sessions", timeout=2.0))
-    else:
-        answer = _io_capture(lambda: client.run_command("list-sessions"))
-    report["sessions"] = answer.strip() or None
     report["error"] = "" if report["sessions"] else "connected, but no answer came"
+    if report["sessions"]:
+        # Why no box opens when a program asks polkit. Lillecarl/pyterm#1095.
+        report["polkit_agent"] = ask("display-message -p '#{polkit_agent}'")
     return report
 
 

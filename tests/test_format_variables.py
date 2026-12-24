@@ -21,6 +21,7 @@ from pymux.format import (
     symbol_variables,
     tmux_variables,
 )
+from pymux.polkit.agent import AgentState
 
 
 def _context(pymux, client=None) -> FormatContext:
@@ -56,6 +57,16 @@ async def test_the_server_log_is_the_file_it_logs_to(pymux, monkeypatch, tmp_pat
     assert format_pymux_string(pymux, "#{server_log}") == str(tmp_path / "server.log")
     monkeypatch.setattr(log, "logfile", lambda: None)
     assert format_pymux_string(pymux, "#{server_log}") == ""
+
+
+async def test_the_polkit_agent_says_why_it_does_not_serve(pymux):
+    "Lillecarl/pyterm#1095."
+    agent = pymux.polkit
+    agent.state, agent.reason = AgentState.REFUSED, "an agent is already registered"
+    assert format_pymux_string(pymux, "#{polkit_agent}") == "refused: an agent is already registered"
+    # The reason outlives its no: off says nothing more.
+    agent.state = AgentState.OFF
+    assert format_pymux_string(pymux, "#{polkit_agent}") == "off"
 
 
 async def test_the_hostname_is_spelled_the_way_tmux_spells_it(pymux, monkeypatch):

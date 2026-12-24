@@ -88,7 +88,7 @@ UNREGISTER_SECONDS: Final = 2.0
 
 
 class AgentState(StrEnum):
-    "Where the agent is, for the log and for `show-polkit`."
+    "Where the agent is, for the log, `#{polkit_agent}` and `pymux diagnose`."
 
     OFF = "off"
     #: No client that may answer is attached, and `polkit-unattended`

@@ -32,6 +32,7 @@ from pymux.commands import CommandException
 from pymux.connection.rate import frames_per_second, per_second
 from pymux.keys.mouse_keys import the_mouse
 from pymux.options import user_options
+from pymux.polkit.agent import AgentState
 from pymux.tags import spelled
 
 if TYPE_CHECKING:
@@ -653,6 +654,15 @@ def _server_log(context: FormatContext) -> str:
     return str(log.logfile() or "")
 
 
+def _polkit_agent(context: FormatContext) -> str:
+    "Whether the polkit agent serves, and why not when it does not: `refused: <polkitd's words>`. Lillecarl/pyterm#1095."
+    agent = context.pymux.polkit
+    # `reason` outlives the no it explains, so only a no shows it.
+    if agent.reason and agent.state in (AgentState.UNAVAILABLE, AgentState.REFUSED):
+        return "%s: %s" % (agent.state, agent.reason)
+    return str(agent.state)
+
+
 def _version(context: FormatContext) -> str:
     from pymux import __version__
 
@@ -1055,6 +1065,7 @@ tmux_variables: dict[str, Callable[[FormatContext], str]] = {
     "socket_path": _socket_path,
     "pid": _pid,
     "server_log": _server_log,
+    "polkit_agent": _polkit_agent,
     "version": _version,
     "start_time": _created,
     "host": lambda c: _hostname(),

@@ -19,6 +19,7 @@ from pathlib import Path
 from test_upgrade import _once_it_answers
 
 from pymux.diagnose import as_json, diagnose, human
+from pymux.polkit.agent import AgentState
 
 
 def test_a_report_without_a_server(tmp_path):
@@ -61,11 +62,16 @@ def test_a_report_of_a_running_server(tmp_path):
         assert report["socket"]["connectable"] is True
         assert report["socket"]["sessions"], "the server listed no session"
         assert report["pymux"]["version"]
+        # Why no box opens when a program asks polkit: in the sandbox, no
+        # system bus, or the option is off. Lillecarl/pyterm#1095.
+        state = report["socket"]["polkit_agent"].split(":")[0]
+        assert state in {str(each) for each in AgentState}, report["socket"]["polkit_agent"]
 
         # The human shape names the session, since that is what a
         # person pastes it for.
         text = human(report)
         assert "sessions" in text
+        assert "polkit_agent: " in text
     finally:
         subprocess.run(
             [sys.executable, "-m", "pymux", "-S", sock, "kill-server"],
