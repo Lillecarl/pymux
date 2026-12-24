@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager
 
 import anyio
 import pytest
+from fairclock import anyio as fair_anyio
 from test_mcp_browsers import ARGUMENTS, CHROMIUM, call, server  # noqa: F401 -- `server` is a fixture
 
 from pymux.web.server import a_token, serve
@@ -23,7 +24,8 @@ pytestmark = pytest.mark.skipif(CHROMIUM is None, reason="no chromium on the PAT
 
 #: How long one test of the page may take, from the session to the
 #: browser's close. Each takes under five seconds; a hang fails here and
-#: says where it waited.
+#: says where it waited. Every wait here is fair time: a loaded host
+#: failed the wall clock's. Lillecarl/pyterm#1153.
 PAGE_DEADLINE = 30
 
 #: Where the border glyph stands in the row: ten narrow letters before it.
@@ -70,7 +72,7 @@ async def a_page(server, command: str, writable: bool = False, session: bool = F
     `session` shows the session as a client draws it instead. `query`
     goes on the page's address, after an `&`.
     """
-    with anyio.fail_after(PAGE_DEADLINE):
+    with fair_anyio.fail_after(PAGE_DEADLINE):
         async with _a_page(server, command, writable, session, query) as pane:
             yield pane
 
@@ -108,7 +110,7 @@ async def test_a_glyph_of_another_width_moves_nothing_after_it(server):
     leaning. Each run is now its cells wide. Lillecarl/pyterm#950.
     """
     async with a_page(server, "printf 'iiiiiiiiii\\342\\224\\202x'; sleep 60"):
-        with anyio.fail_after(20):
+        with fair_anyio.fail_after(20):
             while await call(server, "browser.evaluate", name="page", expression=WHERE_THE_BORDER_IS) is None:
                 await anyio.sleep(0.1)
         # Every glyph of a proportional font has its own width, so the
@@ -158,11 +160,11 @@ async def test_a_symbol_the_text_font_lacks_loads_a_served_fallback(server):
     so a fallback the server sends draws it. Lillecarl/pyterm#1070.
     """
     async with a_page(server, "printf '\\342\\217\\265\\342\\217\\265 accept edits'; sleep 60") as pane:
-        with anyio.fail_after(20):
+        with fair_anyio.fail_after(20):
             while "accept edits" not in await call(server, "pane.capture", pane=pane):
                 await anyio.sleep(0.1)
         loaded: list = []
-        with anyio.move_on_after(10):
+        with fair_anyio.move_on_after(10):
             while not any(family != "pymux-0" for family in loaded):
                 loaded = await call(server, "browser.evaluate", name="page", expression=LOADED_FAMILIES)
                 await anyio.sleep(0.1)
@@ -176,7 +178,7 @@ async def test_a_new_stream_draws_with_its_own_style_table(server):
     styles from one again. Lillecarl/pyterm#955.
     """
     async with a_page(server, "sleep 60"):
-        with anyio.fail_after(20):
+        with fair_anyio.fail_after(20):
             while not await call(
                 server, "browser.evaluate", name="page", expression="!!customElements.get('pymux-pane')"
             ):
@@ -188,13 +190,13 @@ async def test_a_new_stream_draws_with_its_own_style_table(server):
 async def test_the_button_fills_the_screen_with_the_pane(server):
     "Lillecarl/pyterm#953."
     async with a_page(server, "sleep 60"):
-        with anyio.fail_after(20):
+        with fair_anyio.fail_after(20):
             while not await call(
                 server, "browser.evaluate", name="page", expression="!!document.getElementById('fullscreen')"
             ):
                 await anyio.sleep(0.1)
         await call(server, "browser.click", name="page", selector="#fullscreen")
-        with anyio.fail_after(10):
+        with fair_anyio.fail_after(10):
             while (
                 await call(
                     server, "browser.evaluate", name="page", expression="document.fullscreenElement?.localName ?? ''"
@@ -210,10 +212,10 @@ async def test_the_button_fills_the_screen_with_the_pane(server):
 async def test_escape_on_the_page_reaches_the_program(server):
     "Escape is pymux's abort; the page must not keep it."
     async with a_page(server, "printf ready; cat -v", writable=True) as pane:
-        with anyio.fail_after(20):
+        with fair_anyio.fail_after(20):
             while "ready" not in await call(server, "pane.capture", pane=pane):
                 await anyio.sleep(0.1)
-        with anyio.fail_after(20):
+        with fair_anyio.fail_after(20):
             while not await call(
                 server, "browser.evaluate", name="page", expression="document.querySelector('pymux-pane').writable"
             ):
@@ -222,7 +224,7 @@ async def test_escape_on_the_page_reaches_the_program(server):
         await call(server, "browser.click", name="page", selector="pymux-pane")
         await call(server, "browser.press", name="page", key="Escape")
         await call(server, "browser.press", name="page", key="Enter")
-        with anyio.fail_after(20):
+        with fair_anyio.fail_after(20):
             while "^[" not in await call(server, "pane.capture", pane=pane):
                 await anyio.sleep(0.1)
 
@@ -258,7 +260,7 @@ async def test_escape_in_the_session_view_leaves_copy_mode(server, escape, movin
     that keeps Escape for itself in full screen: Firefox.
     """
     async with a_page(server, "seq 100; sleep 60", writable=True, session=True):
-        with anyio.fail_after(20):
+        with fair_anyio.fail_after(20):
             while not await call(
                 server, "browser.evaluate", name="page", expression="document.querySelector('pymux-pane').writable"
             ):
@@ -272,7 +274,7 @@ async def test_escape_in_the_session_view_leaves_copy_mode(server, escape, movin
 
         await call(server, "browser.evaluate", name="page", expression=PRESS_WITH_CONTROL % json.dumps("b"))
         await call(server, "browser.press", name="page", key="[")
-        with anyio.fail_after(20):
+        with fair_anyio.fail_after(20):
             while not await mode():
                 await anyio.sleep(0.1)
 
@@ -282,7 +284,7 @@ async def test_escape_in_the_session_view_leaves_copy_mode(server, escape, movin
             await call(server, "browser.press", name="page", key="Escape")
         if moving:
             await call(server, "browser.evaluate", name="page", expression=POINTER_MOVES)
-        with anyio.fail_after(10):
+        with fair_anyio.fail_after(10):
             while await mode():
                 await anyio.sleep(0.1)
 
@@ -314,7 +316,7 @@ async def test_a_tap_on_the_terminal_leaves_the_phone_keyboard_closed(server):
     does. Lillecarl/pyterm#1077.
     """
     async with a_page(server, "printf ready; sleep 60", writable=True, session=True, query="keys") as pane:
-        with anyio.fail_after(20):
+        with fair_anyio.fail_after(20):
             while "ready" not in await call(server, "pane.capture", pane=pane):
                 await anyio.sleep(0.1)
         await call(server, "browser.evaluate", name="page", expression=COUNT_KEYBOARD_SHOWS)
@@ -342,7 +344,7 @@ async def test_the_escape_button_aborts_and_leaves_the_keys_on_the_terminal(serv
     Keyboard Lock, so the page hides the button here; the test shows it.
     """
     async with a_page(server, "seq 100; sleep 60", writable=True, session=True):
-        with anyio.fail_after(20):
+        with fair_anyio.fail_after(20):
             while not await call(
                 server, "browser.evaluate", name="page", expression="document.querySelector('pymux-pane').writable"
             ):
@@ -361,12 +363,12 @@ async def test_the_escape_button_aborts_and_leaves_the_keys_on_the_terminal(serv
 
         await call(server, "browser.evaluate", name="page", expression=PRESS_WITH_CONTROL % json.dumps("b"))
         await call(server, "browser.press", name="page", key="[")
-        with anyio.fail_after(20):
+        with fair_anyio.fail_after(20):
             while not await mode():
                 await anyio.sleep(0.1)
 
         await call(server, "browser.click", name="page", selector="#escape")
-        with anyio.fail_after(10):
+        with fair_anyio.fail_after(10):
             while await mode():
                 await anyio.sleep(0.1)
         assert await call(server, "browser.evaluate", name="page", expression=THE_KEYBOARD_HAS_THE_FOCUS)
@@ -387,7 +389,7 @@ async def test_the_key_row_holds_ctrl_for_a_typed_letter(server):
     keyboard still on the terminal. Lillecarl/pyterm#1051.
     """
     async with a_page(server, "seq 100; sleep 60", writable=True, session=True, query="keys"):
-        with anyio.fail_after(20):
+        with fair_anyio.fail_after(20):
             while not await call(
                 server, "browser.evaluate", name="page", expression="document.querySelector('pymux-pane').writable"
             ):
@@ -416,7 +418,7 @@ async def test_the_key_row_holds_ctrl_for_a_typed_letter(server):
         assert await call(server, "browser.evaluate", name="page", expression=THE_KEYBOARD_HAS_THE_FOCUS)
         await call(server, "browser.press", name="page", key="b")
         await call(server, "browser.press", name="page", key="[")
-        with anyio.fail_after(20):
+        with fair_anyio.fail_after(20):
             while not await mode():
                 await anyio.sleep(0.1)
         # The letter used the hold up.
@@ -426,7 +428,7 @@ async def test_the_key_row_holds_ctrl_for_a_typed_letter(server):
         }
 
         await call(server, "browser.click", name="page", selector="#keys [data-key=Escape]")
-        with anyio.fail_after(10):
+        with fair_anyio.fail_after(10):
             while await mode():
                 await anyio.sleep(0.1)
         assert await call(server, "browser.evaluate", name="page", expression=THE_KEYBOARD_HAS_THE_FOCUS)
@@ -461,10 +463,10 @@ async def test_a_word_half_composed_goes_before_a_key_of_the_row(server):
     Ctrl takes the next composed letter at once. Lillecarl/pyterm#1052.
     """
     async with a_page(server, "stty raw -echo; printf ready; cat -vT", writable=True, query="keys") as pane:
-        with anyio.fail_after(20):
+        with fair_anyio.fail_after(20):
             while "ready" not in await call(server, "pane.capture", pane=pane):
                 await anyio.sleep(0.1)
-        with anyio.fail_after(20):
+        with fair_anyio.fail_after(20):
             while not await call(
                 server, "browser.evaluate", name="page", expression="document.querySelector('pymux-pane').writable"
             ):
@@ -483,7 +485,7 @@ async def test_a_word_half_composed_goes_before_a_key_of_the_row(server):
         await call(server, "browser.press", name="page", key="z")
 
         shown = ""
-        with anyio.move_on_after(10):
+        with fair_anyio.move_on_after(10):
             while "z" not in (shown := await call(server, "pane.capture", pane=pane)):
                 await anyio.sleep(0.1)
         assert "ready^Xsta^Iz" in shown
@@ -518,10 +520,10 @@ FIREFOX_HELD_LETTER = """
 async def test_a_held_letter_the_keyboard_composes_again_goes_out_once(server):
     "Ctrl-b went out with a b after it, which is send-prefix. Lillecarl/pyterm#1078."
     async with a_page(server, "stty raw -echo; printf ready; cat -vT", writable=True, query="keys") as pane:
-        with anyio.fail_after(20):
+        with fair_anyio.fail_after(20):
             while "ready" not in await call(server, "pane.capture", pane=pane):
                 await anyio.sleep(0.1)
-        with anyio.fail_after(20):
+        with fair_anyio.fail_after(20):
             while not await call(
                 server, "browser.evaluate", name="page", expression="document.querySelector('pymux-pane').writable"
             ):
@@ -533,7 +535,7 @@ async def test_a_held_letter_the_keyboard_composes_again_goes_out_once(server):
         await call(server, "browser.press", name="page", key="x")
         await call(server, "browser.press", name="page", key="z")
         shown = ""
-        with anyio.move_on_after(10):
+        with fair_anyio.move_on_after(10):
             while "z" not in (shown := await call(server, "pane.capture", pane=pane)):
                 await anyio.sleep(0.1)
         assert "ready^Xxz" in shown
@@ -589,10 +591,10 @@ DELETE_BACKWARD = on_the_keyboard("edit('deleteContentBackward')")
 async def test_a_backspace_with_no_key_still_deletes(server):
     "Lillecarl/pyterm#1052."
     async with a_page(server, "printf 'ready\\n'; cat", writable=True, query="probe") as pane:
-        with anyio.fail_after(20):
+        with fair_anyio.fail_after(20):
             while "ready" not in await call(server, "pane.capture", pane=pane):
                 await anyio.sleep(0.1)
-        with anyio.fail_after(20):
+        with fair_anyio.fail_after(20):
             while not await call(
                 server, "browser.evaluate", name="page", expression="document.querySelector('pymux-pane').writable"
             ):
@@ -604,7 +606,7 @@ async def test_a_backspace_with_no_key_still_deletes(server):
         await call(server, "browser.press", name="page", key="Enter")
         # The tty echoes "a", then cat writes back the line it read.
         shown = ""
-        with anyio.move_on_after(10):
+        with fair_anyio.move_on_after(10):
             while (shown := (await call(server, "pane.capture", pane=pane)).rstrip()) != "ready\na\na":
                 await anyio.sleep(0.1)
         assert shown == "ready\na\na"
@@ -618,10 +620,10 @@ async def test_a_backspace_with_no_key_still_deletes(server):
 async def test_a_backspace_with_nothing_typed_reaches_the_program(server):
     "Chrome on Android sends no event for a delete over an empty field. Lillecarl/pyterm#1080."
     async with a_page(server, "stty raw -echo; printf ready; cat -vT", writable=True) as pane:
-        with anyio.fail_after(20):
+        with fair_anyio.fail_after(20):
             while "ready" not in await call(server, "pane.capture", pane=pane):
                 await anyio.sleep(0.1)
-        with anyio.fail_after(20):
+        with fair_anyio.fail_after(20):
             while not await call(
                 server, "browser.evaluate", name="page", expression="document.querySelector('pymux-pane').writable"
             ):
@@ -642,7 +644,7 @@ async def test_a_backspace_with_nothing_typed_reaches_the_program(server):
         )
         await call(server, "browser.evaluate", name="page", expression=replay)
         shown = ""
-        with anyio.move_on_after(10):
+        with fair_anyio.move_on_after(10):
             while "^W" not in (shown := await call(server, "pane.capture", pane=pane)):
                 await anyio.sleep(0.1)
         assert "ready^?^?a^?^W" in shown
@@ -657,10 +659,10 @@ async def test_a_word_the_keyboard_corrects_goes_out_once(server):
     log of it is in Lillecarl/pyterm#1069.
     """
     async with a_page(server, "printf 'ready\\n'; cat", writable=True) as pane:
-        with anyio.fail_after(20):
+        with fair_anyio.fail_after(20):
             while "ready" not in await call(server, "pane.capture", pane=pane):
                 await anyio.sleep(0.1)
-        with anyio.fail_after(20):
+        with fair_anyio.fail_after(20):
             while not await call(
                 server, "browser.evaluate", name="page", expression="document.querySelector('pymux-pane').writable"
             ):
@@ -681,7 +683,7 @@ async def test_a_word_the_keyboard_corrects_goes_out_once(server):
         await call(server, "browser.press", name="page", key="Enter")
         # The tty echoes the line, then cat writes it back.
         shown = ""
-        with anyio.move_on_after(10):
+        with fair_anyio.move_on_after(10):
             while (shown := (await call(server, "pane.capture", pane=pane)).rstrip()) != "ready\nCan't we\nCan't we":
                 await anyio.sleep(0.1)
         assert shown == "ready\nCan't we\nCan't we"
@@ -695,7 +697,7 @@ async def test_a_session_view_keeps_its_client_options_over_a_reload(server):
         return listed.stdout.split()
 
     async with a_page(server, "sleep 60", writable=True, session=True):
-        with anyio.fail_after(20):
+        with fair_anyio.fail_after(20):
             while not await call(
                 server, "browser.evaluate", name="page", expression="document.querySelector('pymux-pane').writable"
             ):
@@ -711,14 +713,14 @@ async def test_a_session_view_keeps_its_client_options_over_a_reload(server):
             expression="document.querySelector('pymux-pane').send({type: 'text', text: 'set-client-option name phone'})",
         )
         await call(server, "browser.press", name="page", key="Enter")
-        with anyio.fail_after(10):
+        with fair_anyio.fail_after(10):
             while await call(
                 server, "browser.evaluate", name="page", expression="localStorage.getItem('pymux-client-options')"
             ) != json.dumps([["name", "phone"]], separators=(",", ":")):
                 await anyio.sleep(0.1)
 
         await call(server, "browser.evaluate", name="page", expression="location.reload()")
-        with anyio.fail_after(20):
+        with fair_anyio.fail_after(20):
             while await names() != ["phone"]:
                 await anyio.sleep(0.1)
 
@@ -730,12 +732,12 @@ async def test_a_click_on_the_page_reaches_a_program_that_asked_for_the_mouse(se
     Lillecarl/pyterm#952.
     """
     async with a_page(server, "printf '\\033[?1000h\\033[?1006hready'; cat", writable=True) as pane:
-        with anyio.fail_after(20):
+        with fair_anyio.fail_after(20):
             while "ready" not in await call(server, "pane.capture", pane=pane):
                 await anyio.sleep(0.1)
         # The welcome says whether the stream takes input; a click before
         # it is dropped.
-        with anyio.fail_after(20):
+        with fair_anyio.fail_after(20):
             while not await call(
                 server, "browser.evaluate", name="page", expression="document.querySelector('pymux-pane').writable"
             ):
@@ -745,7 +747,7 @@ async def test_a_click_on_the_page_reaches_a_program_that_asked_for_the_mouse(se
 
         # The press and the release arrive one after the other, so a
         # capture can hold the press alone: wait for both.
-        with anyio.fail_after(20):
+        with fair_anyio.fail_after(20):
             while not re.search(
                 r"\[<0;\d+;\d+M.*\[<0;\d+;\d+m", await call(server, "pane.capture", pane=pane), re.DOTALL
             ):
@@ -780,10 +782,10 @@ SWIPE_UP = """
 async def test_a_swipe_scrolls_as_a_wheel_does(server):
     "A phone sends no wheel events, and Claude Code scrolled only with one. Lillecarl/pyterm#1072."
     async with a_page(server, "printf '\\033[?1000h\\033[?1006hready'; cat", writable=True) as pane:
-        with anyio.fail_after(20):
+        with fair_anyio.fail_after(20):
             while "ready" not in await call(server, "pane.capture", pane=pane):
                 await anyio.sleep(0.1)
-        with anyio.fail_after(20):
+        with fair_anyio.fail_after(20):
             while not await call(
                 server, "browser.evaluate", name="page", expression="document.querySelector('pymux-pane').writable"
             ):
@@ -805,7 +807,7 @@ async def test_a_swipe_scrolls_as_a_wheel_does(server):
 
         # Three rows up shows what is below: three wheel-down reports.
         shown = ""
-        with anyio.move_on_after(10):
+        with fair_anyio.move_on_after(10):
             while len(re.findall(r"\[<65;\d+;\d+M", shown := await call(server, "pane.capture", pane=pane))) < 3:
                 await anyio.sleep(0.1)
         assert len(re.findall(r"\[<65;\d+;\d+M", shown)) == 3, shown
