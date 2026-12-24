@@ -6,11 +6,15 @@ the other way, and each child's share of it.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 from pyte.keep import Keep
 
 from .pane import Pane
+from .tree_owned import the_owners
+
+if TYPE_CHECKING:
+    from .tree_owned import TreeWriter
 
 __all__ = ["HSplit", "Node", "NodeKey", "Split", "VSplit", "node_key", "panes_of", "place_of", "shape_of"]
 
@@ -40,6 +44,8 @@ class Split(list["Node"]):
     KEEP: ClassVar[dict[str, Keep]] = {
         "split_id": Keep.SAVED,
         "weights": Keep.SAVED,
+        # The next tree sets it again.
+        "tree": Keep.DROPPED,
     }
 
     def __init__(self, children: Iterable[Node] = ()) -> None:
@@ -53,10 +59,15 @@ class Split(list["Node"]):
         #: a pane that comes back finds the weight it had.
         self.weights: dict[NodeKey, int] = {}
 
+        #: What builds this split when another server owns its window
+        #: (`core.tree_owned`), or None.
+        self.tree: TreeWriter | None = None
+
     def weight_of(self, child: Node) -> int:
         "This child's share of the split."
         return self.weights.get(node_key(child), 1)
 
+    @the_owners
     def set_weight(self, child: Node, weight: int) -> None:
         self.weights[node_key(child)] = weight
 

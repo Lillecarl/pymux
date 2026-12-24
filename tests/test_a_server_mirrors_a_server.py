@@ -895,6 +895,39 @@ async def test_a_drag_here_resizes_the_panes_there(two_servers):
     await until(lambda: _drawn(client)[left].width == before - 5, "the tree that answers keeps the drag here")
 
 
+async def test_only_the_tree_writes_what_the_owner_decides(two_servers):
+    "Each write the next tree undoes is refused on a mirror. Lillecarl/pyterm#1106."
+    owner, peer, client = two_servers
+    await shown_here(owner, peer, client)
+    (link,) = peer.peers.by_address.values()
+    await run_as(peer, client, "split-window -h")
+    await until(lambda: len(link.tree.panes) == 2, "the tree brings the new pane")
+    (mirror_window,) = link.tree.windows.values()
+    (session,) = link.tree.sessions.values()
+    left, _ = mirror_window.panes
+    split = mirror_window.root
+
+    writes = {
+        "a weight": lambda: split.set_weight(left, 3),
+        "a column's width": lambda: mirror_window.set_column_width(left, 0.75),
+        "the session's name": lambda: setattr(session, "name", "elsewhere"),
+        "the session's tags": lambda: setattr(session, "tags", {"a": "b"}),
+        "a session option": lambda: setattr(session.options, "status", False),
+        "a session option forgotten": lambda: session.options.forget("status"),
+        "a pane's bell": lambda: setattr(left, "bell", True),
+        "a pane replaced": lambda: session.arrangement.replace_pane(left, left),
+    }
+    taken = []
+    for what, write in writes.items():
+        try:
+            write()
+        except RuntimeError as e:
+            assert "the next tree undoes" in str(e)
+        else:
+            taken.append(what)
+    assert taken == []
+
+
 async def test_a_click_here_selects_the_pane_there(two_servers):
     "Not only here: the owner's next tree would choose the old pane again. Lillecarl/pyterm#874."
     owner, peer, client = two_servers

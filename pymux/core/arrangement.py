@@ -408,6 +408,7 @@ class Arrangement:
         if self.renumber_windows:
             self.renumber()
 
+    @the_owners
     def replace_pane(self, old: Pane, new: Pane) -> None:
         """
         Put a new pane where an old one sat, in the tree and in the

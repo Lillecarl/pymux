@@ -28,6 +28,7 @@ from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 
 from ..core import window_tree
 from ..core.splits import HSplit, VSplit
+from ..core.tree_owned import previewed
 from ..keys.actions import Kind, Origin, note, started_by
 
 if TYPE_CHECKING:
@@ -79,8 +80,9 @@ class BorderDrag:
             return
         before, after = self.cells
         moved = self.moved = max(1 - before, min(after - 1, moved))
-        split.set_weight(split[index], before + moved)
-        split.set_weight(split[index + 1], after - moved)
+        with previewed(self.window.tree):
+            split.set_weight(split[index], before + moved)
+            split.set_weight(split[index + 1], after - moved)
 
 
 def press_on_line(pymux: Pymux, window: window_tree.Window, line: Line, event: MouseEvent) -> NotImplementedOrNone:
@@ -99,7 +101,8 @@ def press_on_line(pymux: Pymux, window: window_tree.Window, line: Line, event: M
         drag.width = window.column_width(split[seam.index])
         drag.columns = room_for_panes(pymux, window).columns
     else:
-        write_sizes_into_weights(pymux, window)
+        with previewed(window.tree):
+            write_sizes_into_weights(pymux, window)
         drag.cells = (split.weight_of(split[seam.index]), split.weight_of(split[seam.index + 1]))
     client_state.border_drag = drag
 

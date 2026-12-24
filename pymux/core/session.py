@@ -9,7 +9,7 @@ until Lillecarl/pyterm#325.
 from __future__ import annotations
 
 import time
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, ClassVar, override
 
 from prompt_toolkit.data_structures import Size
 from pyte.keep import Keep
@@ -18,10 +18,12 @@ from ..ids import SessionId
 from ..options.session_options import SessionOptions
 from .arrangement import Arrangement
 from .pane import Pane
+from .tree_owned import SESSION_FROM_THE_TREE, owner_decides
 
 if TYPE_CHECKING:
     from ..mirror.tree import RemoteSession
     from ..tags import Tags
+    from .tree_owned import TreeWriter
 
 __all__ = ["DEFAULT_SIZE", "OwnOptions", "Session"]
 
@@ -56,6 +58,15 @@ class OwnOptions(_Typed):
 
     def __init__(self, defaults: SessionOptions) -> None:
         self._defaults = defaults
+        #: What builds this session when another server owns it
+        #: (`core.tree_owned`), or None.
+        self.tree: TreeWriter | None = None
+
+    @override
+    def __setattr__(self, name: str, value: object) -> None:
+        if name in _SESSION_OPTION_NAMES:
+            owner_decides(self.tree, "a session's %s on a mirrored session" % (name,))
+        object.__setattr__(self, name, value)
 
     def own(self) -> dict[str, object]:
         "The values this session set itself, by attribute name."
@@ -67,6 +78,7 @@ class OwnOptions(_Typed):
 
     def forget(self, name: str) -> None:
         "Drop this session's own value, so it reads the default again."
+        owner_decides(self.tree, "a session's %s on a mirrored session" % (name,))
         vars(self).pop(name, None)
 
 
@@ -141,9 +153,10 @@ class Session:
         #: ever share it, including after one is killed.
         self.session_id = session_id
 
-        self.name = name
+        # Before the name: `__setattr__` reads the arrangement's tree.
         self.options = OwnOptions(defaults)
         self.arrangement = Arrangement(self.options, window_defaults)
+        self.name = name
 
         #: What `set-environment` without `-g` fills. A new pane of this
         #: session reads this over the global environment.
@@ -190,6 +203,11 @@ class Session:
         #: for a session of this server. A mirrored session's windows
         #: and panes are its owner's (`mirror.tree`). Lillecarl/pyterm#761.
         self.remote: RemoteSession | None = None
+
+    def __setattr__(self, name: str, value: object) -> None:
+        if name in SESSION_FROM_THE_TREE:
+            owner_decides(self.arrangement.tree, "a session's %s on a mirrored session" % (name,))
+        object.__setattr__(self, name, value)
 
     def __repr__(self) -> str:
         return "Session($%s, %r)" % (self.session_id, self.name)

@@ -16,6 +16,8 @@ panes it keeps. Lillecarl/pyterm#761.
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import Iterator
 from dataclasses import MISSING, fields
 from typing import TYPE_CHECKING, Any, ClassVar, Final, NamedTuple, cast
 
@@ -215,6 +217,15 @@ class MirrorTree:
         "Whether a tree is being applied (`core.tree_owned`)."
         return self._updating
 
+    @contextlib.contextmanager
+    def preview(self) -> Iterator[None]:
+        "Let a change the owner is sent as a command show here until its tree says the same."
+        was, self._updating = self._updating, True
+        try:
+            yield
+        finally:
+            self._updating = was
+
     def refuse(self, what: str) -> None:
         """
         A write to what the owner decides, made here and not by a tree:
@@ -346,9 +357,10 @@ class MirrorTree:
         if window:
             host = RemoteWindow(self.peer, remote_id)
             pane = host.pane = self.pymux.panes.window_pane_of(WindowWidget(host, remote_id, self.pymux))
-            return pane
-        pane = self.pymux.panes.build_program_pane(RemoteProgram.of(self.peer, remote_id))
-        self.pymux.panes.register_pane(pane)
+        else:
+            pane = self.pymux.panes.build_program_pane(RemoteProgram.of(self.peer, remote_id))
+            self.pymux.panes.register_pane(pane)
+        pane.tree = self
         return pane
 
     def _drop_pane(self, pane: Pane) -> None:
@@ -433,6 +445,7 @@ class MirrorTree:
 
         def split_of(row: SplitRow) -> Split:
             split = (HSplit if row.kind == "hsplit" else VSplit)()
+            split.tree = self
             keys[("split", row.split_id)] = ("split", split.split_id)
             children: list[tuple[int, Split | Pane]] = [
                 (cast(int, child.position), split_of(child)) for child in child_splits.get(row.split_id, ())
@@ -447,7 +460,9 @@ class MirrorTree:
             return split
 
         root_row = next((row for row in split_rows if row.split_id == root_id), None)
-        window.root = cast(HSplit | VSplit, split_of(root_row) if root_row is not None else HSplit())
+        root = split_of(root_row) if root_row is not None else HSplit()
+        root.tree = self
+        window.root = cast(HSplit | VSplit, root)
         for split, remote_id in built:
             split.weights = {
                 keys[(weight.kind, weight.id)]: weight.weight
@@ -471,6 +486,7 @@ class MirrorTree:
             if session is None:
                 session = self.pymux.create_session(name)
                 session.arrangement.tree = self
+                session.options.tree = self
             session.remote = RemoteSession(
                 self.peer,
                 row.session_id,

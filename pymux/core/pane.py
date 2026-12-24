@@ -14,11 +14,13 @@ from pyte.keep import Keep
 from ..downloads import DownloadReader
 from ..ids import PaneId
 from ..notify.osc import NO_PROGRESS
+from .tree_owned import owner_decides
 
 if TYPE_CHECKING:
     from ..connection.recording import Recording
     from ..tags import Tags
     from ..wayland.window_pane import WindowWidget
+    from .tree_owned import TreeWriter
 
 
 __all__ = ["Pane"]
@@ -55,7 +57,9 @@ class Pane:
         "progress": Keep.DROPPED,
         "command_zone": Keep.SAVED,
         "last_exit_status": Keep.SAVED,
-        "bell": Keep.SAVED,
+        "_bell": Keep.SAVED,
+        # The next tree sets it again.
+        "tree": Keep.DROPPED,
         # `#{pane_revision}` only grows: an agent waiting on a change
         # holds a number from before the upgrade.
         "revision": Keep.SAVED,
@@ -148,11 +152,11 @@ class Pane:
         #: or one that was aborted.
         self.last_exit_status: int | None = None
 
-        #: The program rang the bell where nobody saw it: in a pane that
-        #: was not the active one of a window a client looks at. Making
-        #: the pane active clears it. `#{pane_bell_flag}` is it.
-        #: Lillecarl/pyterm#503.
-        self.bell = False
+        #: What builds this pane when another server owns it
+        #: (`core.tree_owned`), or None.
+        self.tree: TreeWriter | None = None
+
+        self._bell = False
 
         #: What `record-pane` is recording of this pane, or None.
         self.recording: Recording | None = None
@@ -160,6 +164,24 @@ class Pane:
         #: The files this pane sends to the person, as their parts
         #: arrive. Lillecarl/pyterm#745.
         self.downloads = DownloadReader()
+
+    @property
+    def bell(self) -> bool:
+        """
+        The program rang the bell where nobody saw it: in a pane that
+        was not the active one of a window a client looks at. Making
+        the pane active clears it. `#{pane_bell_flag}` is it.
+        Lillecarl/pyterm#503.
+
+        A property and not a guard in `__setattr__`, which every write
+        to a pane would pay for.
+        """
+        return self._bell
+
+    @bell.setter
+    def bell(self, value: bool) -> None:
+        owner_decides(self.tree, "a pane's bell on a mirrored session")
+        self._bell = value
 
     def content_changed(self) -> None:
         "Say that what this pane shows may have changed."

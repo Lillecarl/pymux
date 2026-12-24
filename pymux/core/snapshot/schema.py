@@ -146,7 +146,7 @@ WRITES: dict[str, frozenset[str]] = {
         "%s.%s" % (scope.__module__, scope.__qualname__): frozenset(each.attribute for each in saved)
         for scope, saved in SAVED.items()
     },
-    "pymux.core.splits.Split": frozenset(Split.KEEP),
+    "pymux.core.splits.Split": frozenset(name for name, fate in Split.KEEP.items() if fate == Keep.SAVED),
     "pymux.core.pane.Pane": frozenset(name for name, fate in Pane.KEEP.items() if fate == Keep.SAVED),
     "pymux.connection.client_state.ClientState": frozenset(
         {"session", "previous_session", "options", *CLIENT_SETTINGS, *CLIENT_MODES}

@@ -217,6 +217,7 @@ class Window:
         return self.column_widths.get(node_key(column), DEFAULT_COLUMN_WIDTH)
 
     def set_column_width(self, column: Node, width: float) -> None:
+        owner_decides(self.tree, "a column's width on a mirrored session")
         self.column_widths[node_key(column)] = width
 
     def switch_column_width(self, pane: Pane, back: bool = False) -> None:
@@ -371,11 +372,11 @@ class Window:
         clears them when this server says a person watches the window
         (`PeerLink`), and its tree brings that here.
         """
+        self.seen_at = time.time()
         if self.tree is None:
             self.bell = self.activity = self.silence = self.notified = False
-        self.seen_at = time.time()
-        if self._active_pane is not None:
-            self._active_pane.bell = False
+            if self._active_pane is not None:
+                self._active_pane.bell = False
 
     def check_output(self, watched: bool, now: float) -> WindowMark | None:
         """
